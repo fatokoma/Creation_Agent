@@ -1,0 +1,407 @@
+/**
+ * server.js - G-PROJETS MALI SaaS
+ * Multi-tenant + Auth JWT + Stripe ready + Gemini
+ */
+const express = require('express');
+const cors = require('cors');
+const fs = require('fs');
+const path = require('path');
+const { GoogleGenerativeAI } = require('@google/generative-ai');
+require('dotenv').config();
+
+const { registerUser, loginUser, authMiddleware, optionalAuth, updateUserPlan, findUserById } = require('./lib/auth');
+const {
+  getUserProjects,
+  loadProjectData,
+  updateProjectData,
+  createProject,
+  deleteProject,
+  getOrCreateDefaultProject,
+  getProjectMeta
+} = require('./lib/projects');
+
+const app = express();
+const PORT = process.env.PORT || 3000;
+
+// Stripe (optionnel - activé si clé présente)
+let stripe = null;
+if (process.env.STRIPE_SECRET_KEY) {
+  try {
+    stripe = require('stripe')(process.env.STRIPE_SECRET_KEY);
+    console.log('[Stripe] Configuré');
+  } catch (e) {
+    console.warn('[Stripe] Module non disponible');
+  }
+}
+
+// Middleware
+app.use(cors({ origin: true, credentials: true }));
+app.use(express.json({ limit: '10mb' }));
+app.use(express.static(__dirname));
+
+// ---------- AUTH ----------
+app.post('/api/auth/register', async (req, res) => {
+  try {
+    const { email, password, name } = req.body;
+    const user = await registerUser({ email, password, name });
+    // Créer automatiquement un projet démo pour le nouvel utilisateur
+    const { meta } = createProject(user.id, { seedDemo: true });
+    const login = await loginUser(email, password);
+    res.json({
+      ...login,
+      defaultProjectId: meta.id
+    });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/auth/login', async (req, res) => {
+  try {
+    const { email, password } = req.body;
+    const result = await loginUser(email, password);
+    res.json(result);
+  } catch (err) {
+    res.status(401).json({ error: err.message });
+  }
+});
+
+app.get('/api/auth/me', authMiddleware, (req, res) => {
+  res.json({ user: req.user });
+});
+
+// ---------- PROJECTS (multi-tenant) ----------
+app.get('/api/projects', authMiddleware, (req, res) => {
+  const projects = getUserProjects(req.user.id);
+  res.json({ projects });
+});
+
+app.post('/api/projects', authMiddleware, (req, res) => {
+  try {
+    const { name, code, seedDemo } = req.body;
+    const result = createProject(req.user.id, {
+      name: name || 'Nouveau Projet',
+      code: code || 'PROJ-' + Date.now().toString().slice(-6),
+      seedDemo: seedDemo !== false
+    });
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/projects/:id', authMiddleware, (req, res) => {
+  const meta = getProjectMeta(req.params.id);
+  if (!meta || meta.user_id !== req.user.id) {
+    return res.status(404).json({ error: 'Projet introuvable' });
+  }
+  const data = loadProjectData(req.params.id);
+  if (!data) return res.status(404).json({ error: 'Données projet introuvables' });
+  res.json({ meta, data });
+});
+
+app.put('/api/projects/:id', authMiddleware, (req, res) => {
+  try {
+    const data = updateProjectData(req.user.id, req.params.id, req.body);
+    res.json({ status: 'success', data });
+  } catch (err) {
+    res.status(403).json({ error: err.message });
+  }
+});
+
+app.delete('/api/projects/:id', authMiddleware, (req, res) => {
+  const ok = deleteProject(req.user.id, req.params.id);
+  if (!ok) return res.status(404).json({ error: 'Projet introuvable' });
+  res.json({ status: 'deleted' });
+});
+
+// ---------- STATE (compatibilité + multi-tenant) ----------
+// GET /api/state → retourne le projet par défaut de l'utilisateur connecté
+// ou un projet démo si non connecté (pour ne pas casser l'UI existante)
+app.get('/api/state', optionalAuth, (req, res) => {
+  try {
+    if (req.user) {
+      const { meta, data } = getOrCreateDefaultProject(req.user.id);
+      return res.json({
+        ...data,
+        _meta: { projectId: meta.id, userId: req.user.id, plan: req.user.plan }
+      });
+    }
+
+    // Mode non authentifié : retourne les données démo pour ne pas casser le front actuel
+    const { INITIAL_PROJECT_DATA } = require('./lib/projects');
+    return res.json({
+      ...JSON.parse(JSON.stringify(INITIAL_PROJECT_DATA)),
+      _meta: { projectId: null, guest: true }
+    });
+  } catch (err) {
+    console.error('Erreur /api/state:', err);
+    res.status(500).json({ error: 'Erreur chargement état' });
+  }
+});
+
+// POST /api/state → sauvegarde (nécessite auth + projectId)
+app.post('/api/state', authMiddleware, (req, res) => {
+  try {
+    const projectId = req.body._meta?.projectId || req.query.projectId || req.headers['x-project-id'];
+    if (!projectId) {
+      // Fallback : projet par défaut
+      const { meta } = getOrCreateDefaultProject(req.user.id);
+      updateProjectData(req.user.id, meta.id, req.body);
+      return res.json({ status: 'success', projectId: meta.id });
+    }
+    updateProjectData(req.user.id, projectId, req.body);
+    res.json({ status: 'success', projectId });
+  } catch (err) {
+    res.status(403).json({ error: err.message });
+  }
+});
+
+// ---------- GEMINI (inchangé, protégé) ----------
+app.post('/api/analyze-tdr', optionalAuth, async (req, res) => {
+  const { tdrText } = req.body;
+  if (!tdrText) return res.status(400).json({ error: 'Le texte du TDR est requis.' });
+
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    return res.json({ error: 'apiKey_missing' });
+  }
+
+  try {
+    const genAI = new GoogleGenerativeAI(apiKey);
+    const model = genAI.getGenerativeModel({ model: 'gemini-1.5-flash' });
+
+    const prompt = `
+Tu es un expert en gestion de projets et de programmes de développement au Mali.
+Analyse ce document de Termes de Référence (TDR) brut pour en extraire les informations requises.
+
+Identifie d'abord la thématique sectorielle principale parmi ces choix uniques :
+1. "Environnement & Énergie" (si cela concerne le soleil, l'électricité solaire, le climat, les arbres, etc.)
+2. "Agriculture & Développement Rural" (si cela concerne l'élevage, la culture, l'irrigation, les coopératives rurales)
+3. "Genre & Développement Social" (si cela concerne les groupements de femmes, la parité, l'égalité des sexes)
+4. "Santé & Hygiène Communautaire" (si cela concerne l'eau potable, les dispensaires, l'hygiène, les cliniques)
+
+Extrais également le titre synthétique de l'activité, le budget prévisionnel en USD (un entier uniquement), et le trimestre cible (uniquement "Q1", "Q2", "Q3" ou "Q4").
+Rédige enfin une recommandation technique sectorielle courte (1 phrase d'expert).
+
+Réponds EXCLUSIVEMENT sous la forme d'un objet JSON valide contenant exactement ces clés. Ne mets aucun texte avant ou après, pas de balise markdown, juste le JSON brut :
+{
+  "sector": "Secteur identifié",
+  "title": "Titre synthétique",
+  "budget": 15000,
+  "quarter": "Qx",
+  "recommendation": "Ta recommandation d'expert ici..."
+}
+
+TDR à analyser :
+${tdrText}
+`;
+
+    const result = await model.generateContent(prompt);
+    let text = result.response.text().trim();
+    text = text.replace(/```json/gi, '').replace(/```/g, '').trim();
+    const jsonRes = JSON.parse(text);
+    return res.json(jsonRes);
+  } catch (err) {
+    console.error('Erreur API Gemini (TDR):', err);
+    return res.status(500).json({ error: 'Échec de l\'appel API Gemini : ' + err.message });
+  }
+});
+
+app.post('/api/chat', optionalAuth, async (req, res) => {
+  const { message, history, currentSector } = req.body;
+  if (!message) return res.status(400).json({ error: 'Le message de l\'utilisateur est requis.' });
+
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) return res.json({ error: 'apiKey_missing' });
+
+  try {
+    const genAI = new GoogleGenerativeAI(apiKey);
+    const model = genAI.getGenerativeModel({ model: 'gemini-1.5-flash' });
+
+    const prompt = `
+Tu es une équipe de coordination multi-agents de la GESTION DES PROJETS ET PROGRAMME DU MALI.
+Les agents de l'équipe sont :
+- PM : Chef de projet, coordonnateur général axé sur la gestion par résultats (avatar: 👔).
+- ME : Spécialiste Suivi-Évaluation et statistiques de terrain (avatar: 📊).
+- PROG : Chargé de programme et d'assurance qualité du plan de travail annuel AWP (avatar: 📋).
+- ACCT : Comptable certifié IPSAS (avatar: 🧮).
+- FIN : Analyste financier (budget global, Delivery Rate, rapport CDR) (avatar: 📈).
+- SPEC : Expert technique sectoriel de l'équipe (son domaine actuel est: ${currentSector || 'Développement Local'}, avatar: 🧬).
+
+L'utilisateur (Directeur National) a envoyé ce message dans le canal : "${message}"
+
+Historique récent du chat :
+${JSON.stringify((history || []).slice(-6))}
+
+Simule un échange de messages de coordination interactif et croisé entre ces agents pour répondre à l'utilisateur. 
+Chaque agent qui intervient doit s'exprimer brièvement (2 à 3 phrases maximum sous un angle professionnel propre à son rôle). Tout le monde n'est pas obligé de parler, mais au moins 3 agents pertinents doivent intervenir, se répondant mutuellement et aboutissant à une conclusion claire par le PM.
+
+Si l'utilisateur demande une "réunion", un "alignement" ou une "discussion inter-agents", fais-les dialoguer sur le démarrage des activités du trimestre.
+Si l'utilisateur demande un "bilan financier" ou parle d'argent, fais intervenir en priorité FIN, ACCT et PM.
+Si l'utilisateur demande des "statistiques" ou des "données", fais intervenir ME et PROG.
+
+Réponds EXCLUSIVEMENT sous la forme d'un tableau JSON valide d'objets représentants chaque étape du dialogue. Ne mets aucun texte d'introduction, pas de balise markdown, juste le JSON brut :
+[
+  {
+    "agent": "PM ou ME ou PROG ou ACCT ou FIN ou SPEC",
+    "thought": "La réflexion stratégique interne de l'agent en 1 phrase",
+    "message": "Le message adressé dans le canal de discussion"
+  }
+]
+`;
+
+    const result = await model.generateContent(prompt);
+    let text = result.response.text().trim();
+    text = text.replace(/```json/gi, '').replace(/```/g, '').trim();
+    const jsonRes = JSON.parse(text);
+    return res.json(jsonRes);
+  } catch (err) {
+    console.error('Erreur API Gemini (Chat):', err);
+    return res.status(500).json({ error: 'Échec de la simulation IA : ' + err.message });
+  }
+});
+
+// ---------- STRIPE (prêt à activer) ----------
+app.post('/api/billing/create-checkout-session', authMiddleware, async (req, res) => {
+  if (!stripe) return res.status(503).json({ error: 'Stripe non configuré' });
+
+  const { plan } = req.body; // 'pro' | 'organisation'
+  const priceId = plan === 'organisation'
+    ? process.env.STRIPE_PRICE_ORG
+    : process.env.STRIPE_PRICE_PRO;
+
+  if (!priceId) return res.status(400).json({ error: 'Prix Stripe non configuré' });
+
+  try {
+    let customerId = req.user.stripe_customer_id;
+    if (!customerId) {
+      const customer = await stripe.customers.create({
+        email: req.user.email,
+        metadata: { userId: req.user.id }
+      });
+      customerId = customer.id;
+      updateUserPlan(req.user.id, req.user.plan, req.user.subscription_status, customerId);
+    }
+
+    const session = await stripe.checkout.sessions.create({
+      mode: 'subscription',
+      customer: customerId,
+      line_items: [{ price: priceId, quantity: 1 }],
+      success_url: `${process.env.FRONTEND_URL || 'https://gprojets.org'}/?billing=success`,
+      cancel_url: `${process.env.FRONTEND_URL || 'https://gprojets.org'}/?billing=cancel`,
+      metadata: { userId: req.user.id, plan }
+    });
+
+    res.json({ url: session.url });
+  } catch (err) {
+    console.error('Stripe checkout error:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/billing/create-portal-session', authMiddleware, async (req, res) => {
+  if (!stripe) return res.status(503).json({ error: 'Stripe non configuré' });
+  if (!req.user.stripe_customer_id) {
+    return res.status(400).json({ error: 'Aucun abonnement trouvé' });
+  }
+
+  try {
+    const session = await stripe.billingPortal.sessions.create({
+      customer: req.user.stripe_customer_id,
+      return_url: process.env.FRONTEND_URL || 'https://gprojets.org'
+    });
+    res.json({ url: session.url });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Webhook Stripe (raw body nécessaire)
+app.post('/api/webhooks/stripe', express.raw({ type: 'application/json' }), async (req, res) => {
+  if (!stripe) return res.status(503).send('Stripe not configured');
+
+  const sig = req.headers['stripe-signature'];
+  let event;
+  try {
+    event = stripe.webhooks.constructEvent(req.body, sig, process.env.STRIPE_WEBHOOK_SECRET);
+  } catch (err) {
+    console.error('Webhook signature error:', err.message);
+    return res.status(400).send(`Webhook Error: ${err.message}`);
+  }
+
+  try {
+    switch (event.type) {
+      case 'checkout.session.completed': {
+        const session = event.data.object;
+        const userId = session.metadata?.userId;
+        const plan = session.metadata?.plan || 'pro';
+        if (userId) {
+          updateUserPlan(userId, plan, 'active', session.customer);
+          console.log(`[Stripe] User ${userId} upgraded to ${plan}`);
+        }
+        break;
+      }
+      case 'customer.subscription.updated':
+      case 'customer.subscription.deleted': {
+        const sub = event.data.object;
+        // On peut enrichir plus tard avec lookup par customer_id
+        console.log(`[Stripe] Subscription ${sub.id} → ${sub.status}`);
+        break;
+      }
+      case 'invoice.payment_failed': {
+        console.log('[Stripe] Payment failed');
+        break;
+      }
+    }
+  } catch (err) {
+    console.error('Webhook handler error:', err);
+  }
+
+  res.json({ received: true });
+});
+
+app.get('/api/billing/status', authMiddleware, (req, res) => {
+  res.json({
+    plan: req.user.plan,
+    status: req.user.subscription_status,
+    stripe_customer_id: req.user.stripe_customer_id
+  });
+});
+
+// ---------- HEALTH ----------
+app.get('/api/health', (req, res) => {
+  res.json({
+    status: 'ok',
+    version: '2.0.0-saas',
+    multiTenant: true,
+    stripe: !!stripe,
+    gemini: !!process.env.GEMINI_API_KEY,
+    time: new Date().toISOString()
+  });
+});
+
+// ---------- START ----------
+function startServer(port) {
+  const server = app.listen(port, () => {
+    console.log('================================================================');
+    console.log('🚀 G-PROJETS MALI SaaS v2 démarré !');
+    console.log(`👉 URL : http://localhost:${port}`);
+    console.log(`📁 Données : ${path.join(__dirname, 'data')}`);
+    console.log(`🔐 Auth JWT : activée`);
+    console.log(`💳 Stripe : ${stripe ? 'CONFIGURÉ' : 'non configuré'}`);
+    console.log(`🤖 Gemini : ${process.env.GEMINI_API_KEY ? 'CONFIGURÉ' : 'non configuré'}`);
+    console.log('================================================================');
+  });
+
+  server.on('error', (err) => {
+    if (err.code === 'EADDRINUSE') {
+      console.log(`[Port Occupé] Tentative sur le port ${port + 1}...`);
+      startServer(port + 1);
+    } else {
+      console.error('Erreur critique :', err);
+    }
+  });
+}
+
+startServer(PORT);
