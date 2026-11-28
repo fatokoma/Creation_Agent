@@ -1,0 +1,30 @@
+========================================
+G-PROJETS MALI v2.0 — Instructions
+========================================
+
+1. Ouvre ton dossier Creation_Agent (celui cloné sur ton PC)
+
+2. Copie/remplace les fichiers de cette archive :
+   - server.js          → à la racine (REMPLACE l'ancien)
+   - package.json       → à la racine (REMPLACE)
+   - .env.example       → à la racine (REMPLACE)
+   - .gitignore         → à la racine (REMPLACE)
+   - README.md          → à la racine (NOUVEAU)
+   - lib/               → crée le dossier lib/ puis mets auth.js et projects.js dedans
+   - data/              → crée data/users, data/projects, data/uploads (dossiers vides OK)
+
+3. Dans PowerShell :
+   cd Creation_Agent
+   git add -A
+   git commit -m "feat: v2.0 SaaS multi-tenant + auth JWT + fix données vides"
+   git push origin main
+
+4. Sur le serveur AWS :
+   cd /chemin/vers/app
+   git pull
+   mkdir -p data/users data/projects data/uploads
+   cp .env.example .env
+   # nano .env  → renseigner JWT_SECRET et GEMINI_API_KEY
+   pm2 restart all
+   # ou systemctl restart ton-service
+
