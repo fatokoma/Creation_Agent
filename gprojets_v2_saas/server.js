@@ -22,6 +22,7 @@ const {
 
 const app = express();
 const PORT = process.env.PORT || 3000;
+const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
 
 // Stripe (optionnel - activé si clé présente)
 let stripe = null;
@@ -159,7 +160,53 @@ app.post('/api/state', authMiddleware, (req, res) => {
 
 // ---------- GEMINI (inchangé, protégé) ----------
 app.post('/api/analyze-tdr', optionalAuth, async (req, res) => {
-  const { tdrText } = req.body;
+  const { tdrText, mode, fileBase64, mimeType } = req.body;
+
+  // ---- Mode "project" (optionnel) : extraction complète d'un document projet ----
+  if (mode === 'project') {
+    if (!tdrText && !fileBase64) return res.status(400).json({ error: 'Texte ou fichier du document requis.' });
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey) return res.json({ error: 'apiKey_missing' });
+    try {
+      const genAI = new GoogleGenerativeAI(apiKey);
+      const model = genAI.getGenerativeModel({ model: GEMINI_MODEL });
+      const instructions = `
+Tu es un expert en gestion de projets de développement au Mali (gestion axée sur les résultats, AWP, ODD, IPSAS).
+Analyse le document projet fourni (TDR, ProDoc, plan de travail, budget...) et extrais les données structurées.
+Règles strictes :
+- N'invente rien : si une rubrique est absente, renvoie une chaîne vide, 0 ou un tableau vide.
+- Montants : nombres entiers sans séparateur, dans la devise du document (USD, EUR, XOF...). Dates au format AAAA-MM-JJ.
+- project.budget : budget global total du projet. La somme des activities[].budget doit correspondre aux produits/composantes réels du document et ne pas dépasser project.budget (évite les doubles comptages entre totaux et sous-lignes).
+- activities[].output : nom réel du produit ou de la composante du projet (ex. "Produit 1 : Irrigation résiliente").
+- activities[].spent : UNIQUEMENT le montant déjà réellement dépensé/liquidé (0 si le document est prévisionnel / pas encore exécuté).
+- financials[].status : "approved" UNIQUEMENT pour les dépenses réellement liquidées/décaissées/payées ; "pending" pour les lignes budgétaires prévisionnelles ou engagements non encore liquidés.
+- quarter ∈ "Q1","Q2","Q3","Q4". status d'activité ∈ "todo","in_progress","done".
+
+Réponds EXCLUSIVEMENT par un objet JSON valide (sans markdown) de la forme :
+{
+  "project": { "name": "", "code": "", "agency": "", "budget": 0, "currency": "USD", "startDate": "", "endDate": "", "sector": "" },
+  "activities": [ { "code": "Act. 1.1", "title": "", "output": "Produit 1 : ...", "quarter": "Q1", "budget": 0, "spent": 0, "status": "todo", "assignedTo": "Programme" } ],
+  "indicators": [ { "code": "Ind 1.1", "name": "", "baseline": 0, "target": 0, "current": 0, "unit": "", "sdg": "ODD x - ...", "category": "", "outputId": "Produit 1" } ],
+  "financials": [ { "date": "", "description": "", "amount": 0, "activityCode": "", "type": "expense", "status": "pending" } ],
+  "milestones": [ { "date": "", "title": "", "description": "", "type": "meeting|mission|audit|milestone" } ]
+}
+`;
+      const parts = [{ text: instructions }];
+      if (fileBase64) parts.push({ inlineData: { data: fileBase64, mimeType: mimeType || 'application/pdf' } });
+      if (tdrText) parts.push({ text: 'Document à analyser :\n' + String(tdrText).slice(0, 200000) });
+
+      const result = await model.generateContent(parts);
+      let text = result.response.text().trim();
+      text = text.replace(/```json/gi, '').replace(/```/g, '').trim();
+      const start = text.indexOf('{');
+      const end = text.lastIndexOf('}');
+      return res.json(JSON.parse(text.slice(start, end + 1)));
+    } catch (err) {
+      console.error('Erreur API Gemini (Projet):', err);
+      return res.status(500).json({ error: 'Échec de l\'extraction Gemini : ' + err.message });
+    }
+  }
+
   if (!tdrText) return res.status(400).json({ error: 'Le texte du TDR est requis.' });
 
   const apiKey = process.env.GEMINI_API_KEY;
@@ -169,7 +216,7 @@ app.post('/api/analyze-tdr', optionalAuth, async (req, res) => {
 
   try {
     const genAI = new GoogleGenerativeAI(apiKey);
-    const model = genAI.getGenerativeModel({ model: 'gemini-1.5-flash' });
+    const model = genAI.getGenerativeModel({ model: GEMINI_MODEL });
 
     const prompt = `
 Tu es un expert en gestion de projets et de programmes de développement au Mali.
@@ -217,7 +264,7 @@ app.post('/api/chat', optionalAuth, async (req, res) => {
 
   try {
     const genAI = new GoogleGenerativeAI(apiKey);
-    const model = genAI.getGenerativeModel({ model: 'gemini-1.5-flash' });
+    const model = genAI.getGenerativeModel({ model: GEMINI_MODEL });
 
     const prompt = `
 Tu es une équipe de coordination multi-agents de la GESTION DES PROJETS ET PROGRAMME DU MALI.

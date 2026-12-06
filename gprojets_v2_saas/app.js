@@ -1,0 +1,1439 @@
+/**
+ * app.js
+ * Contrôleur d'interface utilisateur et orchestrateur de l'application multi-agents GESTION DES PROJETS ET PROGRAMME DU MALI.
+ */
+
+const app = (function() {
+    // Raccourcis d'accès aux modules globaux
+    const DB = window.UNDP_DB;
+    const AGENTS = window.UNDP_AGENTS;
+    
+    // État local de la page active
+    let activeTab = 'dashboard';
+    let activeDbTable = 'activities';
+    let currentTDRProposal = null;
+
+    // --- Initialisation ---
+    async function init() {
+        let session = { authenticated: false };
+        try {
+            session = await DB.initDatabase();
+        } catch (err) {
+            console.error('[App] Échec initialisation DB :', err);
+        }
+        if (AGENTS && AGENTS.updateAgentSPECFromDb) AGENTS.updateAgentSPECFromDb();
+
+        setupEventListeners();
+        setupSessionListeners();
+        renderSessionPanel(session);
+        renderAll();
+        
+        // Message d'accueil du Chef de Projet
+        sendAgentInitialWelcome();
+
+        if (!session.authenticated && !session.offlineDemo) {
+            showAuthModal(window.USE_BACKEND ? 'login' : 'offline');
+        } else if (session.authenticated && !session.projectId) {
+            showProjectModal();
+        }
+    }
+
+    // --- Session, authentification & multi-projets ---
+    const API = window.GPROJETS_API;
+
+    function setupSessionListeners() {
+        window.addEventListener('db-sync-status', (e) => {
+            const el = document.getElementById('sync-status');
+            if (!el) return;
+            const map = { saving: '⏳ Synchronisation…', saved: '✅ Enregistré sur le serveur', error: '⚠️ Échec de synchronisation' };
+            el.innerText = map[e.detail] || '';
+            el.className = 'sync-status sync-' + e.detail;
+        });
+    }
+
+    function renderSessionPanel(session) {
+        const user = window.CURRENT_USER;
+        const userBox = document.getElementById('session-user');
+        const authBtn = document.getElementById('session-auth-btn');
+        const projectRow = document.getElementById('session-project-row');
+        const select = document.getElementById('project-selector');
+        if (!userBox) return;
+
+        if (user) {
+            userBox.innerHTML = `<span class="session-avatar">👤</span><span class="session-name"></span><span class="session-plan"></span>`;
+            userBox.querySelector('.session-name').innerText = user.name || user.email;
+            userBox.querySelector('.session-plan').innerText = (user.plan || 'free').toUpperCase();
+            authBtn.innerText = '🚪 Déconnexion';
+            authBtn.onclick = logout;
+            projectRow.classList.remove('hidden');
+
+            select.innerHTML = '';
+            const projects = window.USER_PROJECTS || [];
+            if (projects.length === 0) {
+                const opt = document.createElement('option');
+                opt.value = ''; opt.innerText = '— Aucun projet —';
+                select.appendChild(opt);
+            }
+            projects.forEach(p => {
+                const opt = document.createElement('option');
+                opt.value = p.id;
+                opt.innerText = `${p.code} — ${p.name}`;
+                if (p.id === window.CURRENT_PROJECT_ID) opt.selected = true;
+                select.appendChild(opt);
+            });
+        } else {
+            userBox.innerHTML = (session && session.offlineDemo)
+                ? `<span class="session-avatar">🧪</span><span class="session-name">Mode démo hors-ligne</span>`
+                : `<span class="session-avatar">🔒</span><span class="session-name">Non connecté</span>`;
+            authBtn.innerText = '🔑 Connexion / Inscription';
+            authBtn.onclick = () => showAuthModal('login');
+            projectRow.classList.add('hidden');
+        }
+    }
+
+    function showAuthModal(mode = 'login') {
+        document.getElementById('auth-modal').classList.remove('hidden');
+        switchAuthMode(mode);
+    }
+
+    function closeAuthModal() {
+        document.getElementById('auth-modal').classList.add('hidden');
+    }
+
+    function switchAuthMode(mode) {
+        const isRegister = mode === 'register';
+        document.getElementById('auth-title').innerText = isRegister ? 'Créer un compte' : 'Connexion';
+        document.getElementById('auth-name-group').classList.toggle('hidden', !isRegister);
+        document.getElementById('auth-submit-btn').innerText = isRegister ? "S'inscrire" : 'Se connecter';
+        document.getElementById('auth-switch-text').innerHTML = isRegister
+            ? 'Déjà inscrit ? <a href="#" onclick="app.switchAuthMode(\'login\'); return false;">Se connecter</a>'
+            : 'Pas encore de compte ? <a href="#" onclick="app.switchAuthMode(\'register\'); return false;">Créer un compte</a>';
+        document.getElementById('auth-form').dataset.mode = isRegister ? 'register' : 'login';
+        document.getElementById('auth-error').innerText = mode === 'offline'
+            ? "Serveur injoignable. Lancez « npm start » puis rechargez, ou utilisez le mode démo hors-ligne."
+            : '';
+    }
+
+    async function submitAuthForm(e) {
+        e.preventDefault();
+        const form = document.getElementById('auth-form');
+        const errorBox = document.getElementById('auth-error');
+        const btn = document.getElementById('auth-submit-btn');
+        const email = document.getElementById('auth-email').value.trim();
+        const password = document.getElementById('auth-password').value;
+        const name = document.getElementById('auth-name').value.trim();
+        errorBox.innerText = '';
+        btn.disabled = true;
+        try {
+            if (form.dataset.mode === 'register') {
+                await API.register(name, email, password);
+            } else {
+                await API.login(email, password);
+            }
+            location.reload();
+        } catch (err) {
+            errorBox.innerText = err.message || 'Erreur d\'authentification';
+        } finally {
+            btn.disabled = false;
+        }
+    }
+
+    function startOfflineDemo() {
+        API.enableOfflineDemo();
+        location.reload();
+    }
+
+    async function logout() {
+        await API.logout();
+        location.reload();
+    }
+
+    async function changeProject(projectId) {
+        if (!projectId || projectId === window.CURRENT_PROJECT_ID) return;
+        await API.switchProject(projectId);
+        location.reload();
+    }
+
+    function showProjectModal() {
+        document.getElementById('project-error').innerText = '';
+        onProjectSeedChange();
+        document.getElementById('project-modal').classList.remove('hidden');
+    }
+
+    function closeProjectModal() {
+        document.getElementById('project-modal').classList.add('hidden');
+    }
+
+    async function submitProjectForm(e) {
+        e.preventDefault();
+        const name = document.getElementById('proj-name').value.trim();
+        const code = document.getElementById('proj-code').value.trim();
+        const seed = document.getElementById('proj-seed').value;
+        const seedDemo = seed === 'demo';
+        const errorBox = document.getElementById('project-error');
+        const submitBtn = document.querySelector('#project-form button[type="submit"]');
+        errorBox.innerText = '';
+
+        const fileInput = document.getElementById('proj-file');
+        const file = seed === 'document' && fileInput ? fileInput.files[0] : null;
+        if (seed === 'document' && !file) { errorBox.innerText = 'Sélectionnez un document projet à importer.'; return; }
+        if (!file && !name) { errorBox.innerText = 'Le nom du projet est requis.'; return; }
+
+        submitBtn.disabled = true;
+        const originalLabel = submitBtn.innerText;
+        try {
+            let analysis = null;
+            if (file) {
+                submitBtn.innerText = '⏳ Analyse du document…';
+                analysis = await window.GPROJETS_IMPORTER.analyzeFile(file);
+            }
+            const ext = analysis ? analysis.extraction : null;
+            const finalName = name || (ext && ext.project.name) || file.name.replace(/\.[^.]+$/, '');
+            const finalCode = code || (ext && ext.project.code) || '';
+
+            submitBtn.innerText = '⏳ Création du projet…';
+            const meta = await API.createProject({ name: finalName, code: finalCode, seedDemo });
+
+            if (ext) {
+                await API.loadProject(meta.id);
+                const state = DB.getDbState();
+                window.GPROJETS_IMPORTER.applyExtractionToState(state, ext, {
+                    replace: true, fileName: file.name, fileSize: file.size, source: analysis.source
+                });
+                if (name) state.project.name = name;   // la saisie manuelle prime
+                if (code) state.project.code = code;
+                DB.saveDbState(state);
+                DB.logEvent('SYSTEM', importLogText(analysis, file.name));
+                await API.flushPendingSave();
+            }
+            await API.switchProject(meta.id);
+            location.reload();
+        } catch (err) {
+            errorBox.innerText = err.message;
+        } finally {
+            submitBtn.disabled = false;
+            submitBtn.innerText = originalLabel;
+        }
+    }
+
+    function onProjectSeedChange() {
+        const isDoc = document.getElementById('proj-seed').value === 'document';
+        document.getElementById('proj-file-group').classList.toggle('hidden', !isDoc);
+        document.getElementById('proj-name').placeholder = isDoc
+            ? 'Laisser vide pour utiliser le titre extrait du document'
+            : "Ex: Programme d'Appui à la Résilience Agricole";
+    }
+
+    function importLogText(analysis, fileName) {
+        const s = window.GPROJETS_IMPORTER.summarize(analysis.extraction);
+        const via = analysis.source === 'gemini' ? 'Gemini' : analysis.source === 'json' ? 'JSON structuré' : 'analyse locale';
+        return `Document « ${fileName} » importé (${via}) : ${s.activities} activité(s), ${s.indicators} indicateur(s), ${s.financials} ligne(s) budgétaire(s), ${s.milestones} jalon(s), budget ${s.budget.toLocaleString()} ${s.currency}.`;
+    }
+
+    // --- Import d'un document projet dans le projet actif (Centre de Documents) ---
+    let pendingImport = null;
+
+    function escapeHtml(v) {
+        return String(v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+
+    async function importProjectDocument() {
+        const input = document.getElementById('documentFileInput');
+        const status = document.getElementById('uploadStatus');
+        const file = input && input.files[0];
+        status.classList.remove('hidden');
+        if (!file) { status.innerHTML = '<span class="import-error">Sélectionnez d\'abord un fichier.</span>'; return; }
+
+        status.innerHTML = `⏳ Lecture et analyse de <strong>${escapeHtml(file.name)}</strong>…`;
+        try {
+            const analysis = await window.GPROJETS_IMPORTER.analyzeFile(file);
+            pendingImport = { analysis, file };
+            const s = window.GPROJETS_IMPORTER.summarize(analysis.extraction);
+            const via = analysis.source === 'gemini' ? '🤖 Gemini (serveur)' : analysis.source === 'json' ? '🧾 JSON structuré' : '🔎 Analyse locale (repli)';
+            status.innerHTML = `
+                <div class="import-preview">
+                    <div class="import-source">${via}${analysis.aiError && analysis.aiError !== 'apiKey_missing' ? ' — IA : ' + escapeHtml(analysis.aiError) : ''}</div>
+                    <div class="tdr-field"><span class="label">Projet :</span> <span class="val">${escapeHtml(s.name)}</span></div>
+                    <div class="tdr-field"><span class="label">Code :</span> <span class="val">${escapeHtml(s.code)}</span></div>
+                    <div class="tdr-field"><span class="label">Budget global :</span> <span class="val text-primary">${s.budget.toLocaleString()} ${escapeHtml(s.currency)}</span></div>
+                    <div class="import-counts">
+                        <span>📋 ${s.activities} activité(s)</span><span>🎯 ${s.indicators} indicateur(s)</span>
+                        <span>💰 ${s.financials} ligne(s) budgétaire(s)</span><span>📅 ${s.milestones} jalon(s)</span>
+                    </div>
+                    <label class="import-replace"><input type="checkbox" id="import-merge"> Fusionner avec les données existantes (par défaut : remplacement propre du projet)</label>
+                    <div class="d-flex gap-15 mt-10">
+                        <button class="btn btn-success" onclick="app.applyPendingImport()">✅ Appliquer au projet actif</button>
+                        <button class="btn btn-secondary" onclick="app.cancelPendingImport()">Annuler</button>
+                    </div>
+                </div>`;
+        } catch (err) {
+            pendingImport = null;
+            status.innerHTML = `<span class="import-error">❌ ${escapeHtml(err.message)}</span>`;
+        }
+    }
+
+    async function applyPendingImport() {
+        if (!pendingImport) return;
+        const { analysis, file } = pendingImport;
+        // Par défaut : remplacement propre des données du projet (évite la fusion d'anciennes données d'exemple)
+        const merge = !!(document.getElementById('import-merge') || {}).checked;
+        const replace = !merge;
+
+        const state = DB.getDbState();
+        window.GPROJETS_IMPORTER.applyExtractionToState(state, analysis.extraction, {
+            replace, fileName: file.name, fileSize: file.size, source: analysis.source
+        });
+        DB.saveDbState(state);
+        DB.logEvent('SYSTEM', importLogText(analysis, file.name));
+        if (AGENTS && AGENTS.updateAgentSPECFromDb) AGENTS.updateAgentSPECFromDb();
+        await API.flushPendingSave();
+
+        pendingImport = null;
+        document.getElementById('documentFileInput').value = '';
+        document.getElementById('uploadStatus').innerHTML = window.CURRENT_USER
+            ? `✅ Données ${replace ? 'remplacées' : 'fusionnées'} et enregistrées sur le serveur.`
+            : `✅ Données ${replace ? 'remplacées' : 'fusionnées'} (mode local).`;
+        renderAll();
+        refreshProjectSelectorLabel();
+    }
+
+    function cancelPendingImport() {
+        pendingImport = null;
+        const status = document.getElementById('uploadStatus');
+        status.innerHTML = '';
+        status.classList.add('hidden');
+    }
+
+    function refreshProjectSelectorLabel() {
+        const select = document.getElementById('project-selector');
+        const state = DB.getDbState();
+        if (!select || !window.CURRENT_PROJECT_ID) return;
+        const opt = Array.from(select.options).find(o => o.value === window.CURRENT_PROJECT_ID);
+        if (opt) opt.innerText = `${state.project.code} — ${state.project.name}`;
+    }
+
+    async function deleteCurrentProject() {
+        const id = window.CURRENT_PROJECT_ID;
+        if (!id) return;
+        if (!confirm('Supprimer définitivement ce projet du serveur ?')) return;
+        try {
+            await API.deleteProject(id);
+            localStorage.removeItem('gprojets_active_project');
+            location.reload();
+        } catch (err) {
+            alert('Suppression impossible : ' + err.message);
+        }
+    }
+
+    async function resetCurrentProject() {
+        const msg = window.CURRENT_USER
+            ? 'Remplacer le contenu du projet actif par le jeu de données de démonstration ?'
+            : 'Réinitialiser la base de démonstration locale ?';
+        if (!confirm(msg)) return;
+        await DB.resetDatabase();
+        location.reload();
+    }
+
+    // En-têtes pour les appels IA (le JWT est transmis si présent ; la clé Gemini reste côté serveur)
+    function authHeaders() {
+        const h = { 'Content-Type': 'application/json' };
+        const t = API.getToken();
+        if (t) h['Authorization'] = 'Bearer ' + t;
+        return h;
+    }
+
+    // --- Écouteurs d'événements ---
+    function setupEventListeners() {
+        // Changement d'onglets principaux
+        document.querySelectorAll('.nav-item').forEach(item => {
+            item.addEventListener('click', (e) => {
+                e.preventDefault();
+                const tab = item.getAttribute('data-tab');
+                switchTab(tab);
+            });
+        });
+
+        // Onglets d'exploration de la base de données
+        document.querySelectorAll('.table-tab').forEach(tab => {
+            tab.addEventListener('click', () => {
+                document.querySelectorAll('.table-tab').forEach(t => t.classList.remove('active'));
+                tab.classList.add('active');
+                activeDbTable = tab.getAttribute('data-table');
+                renderDatabaseTable();
+            });
+        });
+
+        // Écouteur de filtres Kanban
+        document.getElementById('kanban-quarter-filter').addEventListener('change', () => {
+            renderKanban();
+        });
+
+        // Écouteur d'événements de log de la DB
+        window.addEventListener('db-log-added', (e) => {
+            // Re-rendre le journal des logs sur le tableau de bord
+            renderLogFeed();
+            // Re-rendre le compteur de logs
+            const state = DB.getDbState();
+            document.getElementById('log-count').innerText = `${state.logs.length} logs`;
+        });
+    }
+
+    // --- Navigation ---
+    function switchTab(tabId) {
+        activeTab = tabId;
+        
+        // Classes actives de la barre latérale
+        document.querySelectorAll('.nav-item').forEach(item => {
+            item.classList.remove('active');
+            if (item.getAttribute('data-tab') === tabId) {
+                item.classList.add('active');
+            }
+        });
+
+        // Visibilité des sections de contenu
+        document.querySelectorAll('.tab-panel').forEach(panel => {
+            panel.classList.remove('active');
+        });
+        
+        const targetPanel = document.getElementById(`tab-${tabId}`);
+        if (targetPanel) {
+            targetPanel.classList.add('active');
+        }
+
+        // Mettre à jour le titre de la page
+        const titles = {
+            dashboard: 'Tableau de Bord du Projet',
+            logframe: 'Cadre Logique & Indicateurs (ODD)',
+            kanban: 'Plan de Travail Annuel (AWP)',
+            documents: 'Centre de Gestion Documentaire',
+            reports: 'Centre de Rapports & Exports PDF',
+            chat: 'Console de Coordination Multi-Agents',
+            database: 'Explorateur de Base de Données'
+        };
+        document.getElementById('page-title').innerText = titles[tabId] || 'Gestion de Projet';
+
+        // Re-rendre les éléments spécifiques à l'onglet
+        renderAll();
+    }
+
+    function formatCompactAmount(val) {
+        const n = Number(val) || 0;
+        if (n >= 1000000) return (n / 1000000).toFixed(n % 1000000 === 0 ? 0 : 1) + 'M';
+        if (n >= 1000) return (n / 1000).toFixed(n >= 100000 || n % 1000 === 0 ? 0 : 1) + 'k';
+        return String(Math.round(n));
+    }
+
+    async function editProjectBudget() {
+        const state = DB.getDbState();
+        const cur = Number(state.project.budget) || 0;
+        const currency = state.project.currency || 'USD';
+        const input = prompt(`Budget global du projet (${currency}) :`, String(cur));
+        if (input === null) return;
+        const parsed = Number(String(input).replace(/[\s\u00a0]/g, '').replace(',', '.'));
+        if (!isFinite(parsed) || parsed < 0) {
+            alert('Montant invalide.');
+            return;
+        }
+        state.project.budget = Math.round(parsed);
+        DB.saveDbState(state);
+        DB.logEvent('Finances', `Budget global du projet mis à jour manuellement : ${state.project.budget.toLocaleString()} ${currency}.`);
+        await API.flushPendingSave();
+        renderAll();
+    }
+
+    // --- Rendu Global ---
+    function renderAll() {
+        const state = DB.getDbState();
+        const fin = API.computeFinancialSummary(state);
+
+        // Métadonnées projet
+        document.getElementById('sidebar-project-code').innerText = `${state.project.code || '—'} - AWP`;
+        document.getElementById('project-fullname').innerText = state.project.name || 'Sans titre';
+        document.getElementById('header-budget').innerText = `${fin.budgetGlobal.toLocaleString()} ${fin.currency}`;
+        document.getElementById('header-delivery-rate').innerText = `${fin.deliveryRate}%`;
+        const sidebarBadge = document.getElementById('sidebar-delivery-badge');
+        if (sidebarBadge) sidebarBadge.innerText = `Delivery: ${fin.deliveryRate}%`;
+
+        // Mettre à jour les labels de l'agent spécialiste dynamique dans l'onglet rapports et générateur
+        const dbSpec = DB.getSpecialistAgent();
+        const specNameElem = document.getElementById('report-spec-name');
+        if (specNameElem && dbSpec) {
+            specNameElem.innerText = dbSpec.title;
+            document.getElementById('report-spec-role').innerText = dbSpec.sector === "Non initialisé" ? "Expert IA" : `Expert en ${dbSpec.sector}`;
+            
+            const tdrSpecOpt = document.getElementById('tdr-spec-option');
+            if (tdrSpecOpt) {
+                tdrSpecOpt.innerText = `${dbSpec.title} - Mission d'Expertise Sectorielle (IA)`;
+            }
+        }
+
+        // Rendu de l'onglet actif
+        if (activeTab === 'dashboard') {
+            renderDashboardKPIs(fin, state);
+            renderBudgetChart(state, fin);
+            renderAgentsStatusList();
+            renderDashboardCalendar(state.calendar);
+            renderLogFeed();
+        } else if (activeTab === 'logframe') {
+            renderIndicators();
+        } else if (activeTab === 'kanban') {
+            renderKanban();
+        } else if (activeTab === 'documents') {
+            renderDocumentsTable(state.documents);
+        } else if (activeTab === 'chat') {
+            renderChatAgentsList();
+        } else if (activeTab === 'database') {
+            renderDatabaseTable();
+        }
+    }
+
+    // --- RENDU D'ONGLET : Dashboard ---
+    function renderDashboardKPIs(fin, state) {
+        document.getElementById('kpi-spent').innerText = `${fin.totalSpent.toLocaleString()} ${fin.currency}`;
+        document.getElementById('kpi-spent-rate').innerText = `${fin.deliveryRate}% du budget global consommé`;
+
+        // Calcul des indicateurs atteints
+        const indicators = state.indicators || [];
+        let completedTargets = 0;
+        let sumProgress = 0;
+        indicators.forEach(i => {
+            const range = (Number(i.target) || 0) - (Number(i.baseline) || 0);
+            const progress = range !== 0 ? (((Number(i.current) || 0) - (Number(i.baseline) || 0)) / range) * 100 : 0;
+            const clamped = Math.max(0, Math.min(100, progress));
+            sumProgress += clamped;
+            if (progress >= 100) completedTargets++;
+        });
+        const avgProgress = indicators.length > 0 ? (sumProgress / indicators.length).toFixed(1) : '0.0';
+
+        document.getElementById('kpi-targets').innerText = `${completedTargets} / ${indicators.length}`;
+        document.getElementById('kpi-targets-avg').innerText = `${avgProgress}% de progression moyenne ODD`;
+
+        // Activités Kanban
+        const totalActs = state.activities.length;
+        const doneActs = state.activities.filter(a => a.status === 'done').length;
+        document.getElementById('kpi-activities').innerText = `${doneActs} / ${totalActs}`;
+        document.getElementById('kpi-activities-status').innerText = `${state.activities.filter(a => a.status === 'in_progress').length} en cours, ${state.activities.filter(a => a.status === 'todo').length} planifiées`;
+
+        // Événements calendrier
+        document.getElementById('kpi-calendar').innerText = `${state.calendar.length} Jalons`;
+        const upcoming = state.calendar.slice(0, 1)[0];
+        document.getElementById('kpi-calendar-next').innerText = upcoming ? `Prochain: ${upcoming.title} (${upcoming.date})` : 'Aucun jalon planifié';
+    }
+
+    function renderBudgetChart(state, fin) {
+        const container = document.getElementById('budget-chart-container');
+        container.innerHTML = '';
+
+        // Regrouper dynamiquement par produits/composantes réels du projet actif
+        const groups = new Map();
+        (state.activities || []).forEach(act => {
+            const raw = String(act.output || '').trim() || 'Activités générales';
+            const prefix = raw.split(/\s*[:\-–]\s*/)[0].trim();
+            const key = prefix.toLowerCase();
+            if (!groups.has(key)) {
+                groups.set(key, { title: raw, budget: 0, spent: 0 });
+            } else if (raw.length > groups.get(key).title.length) {
+                groups.get(key).title = raw;
+            }
+            const g = groups.get(key);
+            g.budget += Number(act.budget) || 0;
+            g.spent += (fin.activityEffectiveSpent && fin.activityEffectiveSpent[act.id]) || 0;
+        });
+
+        // Inclure les dépenses approuvées non rattachées à une activité spécifique
+        if (fin.unlinkedApprovedSpent > 0) {
+            if (groups.size === 0) {
+                groups.set('__global__', {
+                    title: 'Budget Global du Projet',
+                    budget: fin.budgetGlobal,
+                    spent: fin.unlinkedApprovedSpent
+                });
+            } else {
+                const unallocatedBudget = Math.max(0, fin.budgetGlobal - fin.activitiesBudget);
+                groups.set('__unlinked__', {
+                    title: 'Frais généraux / Hors produit',
+                    budget: unallocatedBudget,
+                    spent: fin.unlinkedApprovedSpent
+                });
+            }
+        }
+
+        // Si aucune activité mais un budget global défini, afficher le budget global du projet
+        if (groups.size === 0 && fin.budgetGlobal > 0) {
+            groups.set('__global__', {
+                title: state.project.name ? state.project.name.slice(0, 32) : 'Budget Global',
+                budget: fin.budgetGlobal,
+                spent: fin.totalSpent
+            });
+        }
+
+        const entries = Array.from(groups.values());
+        if (entries.length === 0) {
+            container.innerHTML = '<div style="margin:auto; text-align:center; color:var(--text-muted); font-size:0.85rem;">Aucune donnée budgétaire par produit pour ce projet.<br>Importez un document projet ou ajoutez une activité.</div>';
+            return;
+        }
+
+        // Assurer la cohérence des budgets affichés avec le budget global du projet
+        const totalEntryBudget = entries.reduce((sum, e) => sum + e.budget, 0);
+        const scaleFactor = (fin.budgetGlobal > 0 && totalEntryBudget > fin.budgetGlobal)
+            ? (fin.budgetGlobal / totalEntryBudget)
+            : 1;
+
+        const normalizedEntries = entries.map(e => ({
+            title: e.title.length > 34 ? e.title.slice(0, 31) + '…' : e.title,
+            fullTitle: e.title,
+            budget: Math.round(e.budget * scaleFactor),
+            spent: Math.round(e.spent)
+        }));
+
+        // Échelle verticale basée sur le maximum réel (et au moins 1)
+        let maxVal = 1;
+        normalizedEntries.forEach(out => {
+            if (out.budget > maxVal) maxVal = out.budget;
+            if (out.spent > maxVal) maxVal = out.spent;
+        });
+
+        normalizedEntries.forEach(data => {
+            const budgetHeight = Math.min(82, (data.budget / maxVal) * 80);
+            const spentHeight = Math.min(82, (data.spent / maxVal) * 80);
+            const rate = data.budget > 0 ? ((data.spent / data.budget) * 100).toFixed(0) : (data.spent > 0 ? '100' : '0');
+
+            const group = document.createElement('div');
+            group.className = 'chart-bar-group';
+            group.innerHTML = `
+                <div class="chart-bars">
+                    <div class="bar-budget" style="height: ${budgetHeight}%;" title="${escapeHtml(data.fullTitle)} — Budget: ${data.budget.toLocaleString()} ${escapeHtml(fin.currency)}">
+                        <span class="chart-bar-value" style="color: var(--color-primary-light);">${formatCompactAmount(data.budget)}</span>
+                    </div>
+                    <div class="bar-spent" style="height: ${spentHeight}%;" title="${escapeHtml(data.fullTitle)} — Dépense liquidée: ${data.spent.toLocaleString()} ${escapeHtml(fin.currency)}">
+                        <span class="chart-bar-value" style="color: var(--color-rose);">${formatCompactAmount(data.spent)}</span>
+                    </div>
+                </div>
+                <div class="chart-label" title="${escapeHtml(data.fullTitle)}">
+                    <div>${escapeHtml(data.title)}</div>
+                    <strong style="color: var(--color-emerald); font-size: 0.75rem;">DR: ${rate}%</strong>
+                </div>
+            `;
+            container.appendChild(group);
+        });
+    }
+
+    function renderAgentsStatusList() {
+        if (AGENTS.updateAgentSPECFromDb) AGENTS.updateAgentSPECFromDb();
+        const list = document.getElementById('agents-status-list');
+        list.innerHTML = '';
+
+        for (const [id, agent] of Object.entries(AGENTS.AGENTS)) {
+            const item = document.createElement('div');
+            item.className = 'agent-status-item';
+            item.innerHTML = `
+                <div class="agent-avatar-circle" style="border-color: ${agent.color}; background: ${agent.color}20;">
+                    ${agent.avatar}
+                </div>
+                <div class="agent-meta-info">
+                    <div class="agent-meta-name">${agent.name}</div>
+                    <div class="agent-meta-role">${agent.role}</div>
+                </div>
+                <div class="agent-status-pulse" style="background-color: ${agent.color}; box-shadow: 0 0 8px ${agent.color};"></div>
+            `;
+            list.appendChild(item);
+        }
+    }
+
+    function renderDashboardCalendar(events) {
+        const list = document.getElementById('dashboard-calendar-list');
+        list.innerHTML = '';
+        
+        events.slice(0, 3).forEach(e => {
+            const item = document.createElement('li');
+            item.className = 'calendar-item';
+            
+            let color = 'var(--color-primary)';
+            if (e.type === 'mission') color = 'var(--color-rose)';
+            if (e.type === 'audit') color = 'var(--color-amber)';
+
+            item.style.borderLeftColor = color;
+            item.innerHTML = `
+                <div class="cal-details">
+                    <span class="cal-title">${e.title}</span>
+                    <span class="cal-desc">${e.description}</span>
+                </div>
+                <span class="cal-date-badge">${new Date(e.date).toLocaleDateString('fr-FR', { day: '2-digit', month: 'short' })}</span>
+            `;
+            list.appendChild(item);
+        });
+    }
+
+    function renderLogFeed() {
+        const feed = document.getElementById('dashboard-log-feed');
+        if (!feed) return;
+        feed.innerHTML = '';
+
+        const state = DB.getDbState();
+        state.logs.slice(0, 10).forEach(log => {
+            const time = new Date(log.timestamp).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+            const entry = document.createElement('div');
+            entry.className = `log-entry log-${log.category.replace(/ /g, '')}`;
+            entry.innerHTML = `
+                <span class="log-timestamp">[${time}]</span>
+                <span class="log-cat" style="color: ${getAgentColor(log.category)};">${log.category} :</span>
+                <span class="log-text">${log.text}</span>
+            `;
+            feed.appendChild(entry);
+        });
+    }
+
+    function getAgentColor(catName) {
+        if (catName === 'Chef de Projet') return 'var(--color-indigo)';
+        if (catName === 'Suivi-Evaluation') return 'var(--color-rose)';
+        if (catName === 'Programme') return 'var(--color-cyan)';
+        if (catName === 'Comptable') return 'var(--color-amber)';
+        if (catName === 'Finances') return 'var(--color-emerald)';
+        return 'var(--color-primary-light)';
+    }
+
+    // --- RENDU D'ONGLET : Cadre Logique ---
+    function renderIndicators() {
+        const grid = document.getElementById('indicators-grid');
+        grid.innerHTML = '';
+
+        const indicators = DB.getIndicators();
+        indicators.forEach(ind => {
+            // Calculer le taux de réalisation
+            const range = ind.target - ind.baseline;
+            const currentOffset = ind.current - ind.baseline;
+            const percent = range !== 0 ? ((currentOffset / range) * 100).toFixed(1) : 0;
+            const cappedPercent = Math.min(100, Math.max(0, percent));
+
+            const card = document.createElement('div');
+            card.className = 'indicator-card';
+            card.innerHTML = `
+                <div class="ind-card-header">
+                    <span class="ind-code-badge">${ind.code}</span>
+                    <span class="ind-sdg-tag">${ind.sdg}</span>
+                </div>
+                <div class="ind-name">${ind.name}</div>
+                <div class="ind-progress-section">
+                    <div class="ind-values-row">
+                        <span>Réf: ${ind.baseline} ${ind.unit}</span>
+                        <strong style="color: var(--text-main); font-size: 1rem;">Actuel: ${ind.current} ${ind.unit}</strong>
+                        <span>Cible: ${ind.target} ${ind.unit}</span>
+                    </div>
+                    <div class="ind-progress-bar-bg">
+                        <div class="ind-progress-bar-fill" style="width: ${cappedPercent}%;"></div>
+                    </div>
+                    <div class="ind-footer-row">
+                        <span class="ind-updated">Mise à jour: ${ind.lastUpdated}</span>
+                        <button class="btn btn-outline-primary btn-sm" onclick="app.showUpdateIndicatorPrompt('${ind.id}', ${ind.current})">
+                            ✏️ Corriger la Mesure
+                        </button>
+                    </div>
+                </div>
+            `;
+            grid.appendChild(card);
+        });
+    }
+
+    function showUpdateIndicatorPrompt(indId, currentVal) {
+        const val = prompt(`Saisissez la nouvelle mesure de terrain constatée :`, currentVal);
+        if (val !== null && !isNaN(val)) {
+            DB.updateIndicator(indId, Number(val), "Suivi-Evaluation");
+            renderIndicators();
+        }
+    }
+
+    // --- RENDU D'ONGLET : Kanban ---
+    function renderKanban() {
+        const filter = document.getElementById('kanban-quarter-filter').value;
+        
+        // Vider les colonnes
+        document.getElementById('cards-todo').innerHTML = '';
+        document.getElementById('cards-in_progress').innerHTML = '';
+        document.getElementById('cards-review').innerHTML = '';
+        document.getElementById('cards-done').innerHTML = '';
+
+        const activities = DB.getActivities();
+        const counts = { todo: 0, in_progress: 0, review: 0, done: 0 };
+
+        activities.forEach(act => {
+            // Filtrer par trimestre
+            if (filter !== 'all' && act.quarter !== filter) return;
+
+            counts[act.status]++;
+
+            const card = document.createElement('div');
+            card.className = 'kanban-card';
+            card.setAttribute('draggable', 'true');
+            card.innerHTML = `
+                <div class="kcard-header">
+                    <span class="kcard-code">${act.code}</span>
+                    <span class="kcard-quarter">${act.quarter}</span>
+                </div>
+                <div class="kcard-title">${act.title}</div>
+                <div class="kcard-meta">
+                    <span class="kcard-budget" title="Budget engagé">${act.budget.toLocaleString()} $</span>
+                    <span class="kcard-agent">${act.assignedTo}</span>
+                    <select class="kcard-status-select" onchange="app.changeActivityStatus('${act.id}', this.value)">
+                        <option value="todo" ${act.status === 'todo' ? 'selected' : ''}>À Faire</option>
+                        <option value="in_progress" ${act.status === 'in_progress' ? 'selected' : ''}>En Cours</option>
+                        <option value="review" ${act.status === 'review' ? 'selected' : ''}>En Revue</option>
+                        <option value="done" ${act.status === 'done' ? 'selected' : ''}>Terminé</option>
+                    </select>
+                </div>
+            `;
+            
+            document.getElementById(`cards-${act.status}`).appendChild(card);
+        });
+
+        // Renseigner les compteurs
+        document.getElementById('count-todo').innerText = counts.todo;
+        document.getElementById('count-in_progress').innerText = counts.in_progress;
+        document.getElementById('count-review').innerText = counts.review;
+        document.getElementById('count-done').innerText = counts.done;
+    }
+
+    function changeActivityStatus(actId, newStatus) {
+        DB.updateActivity(actId, { status: newStatus });
+
+        // Ajuster automatiquement les dépenses liquidées lors de la complétion si non encore enregistrées
+        const activities = DB.getActivities();
+        const act = activities.find(a => a.id === actId);
+
+        if (newStatus === 'done' && act && Number(act.spent) === 0 && Number(act.budget) > 0) {
+            DB.addTransaction({
+                activityId: act.id,
+                description: `Liquidation activité ${act.code} : ${act.title}`,
+                amount: Number(act.budget),
+                type: "expense",
+                status: "approved",
+                loggedBy: "Comptable"
+            });
+        }
+
+        renderAll();
+    }
+
+    // --- RENDU D'ONGLET : Centre de Documents ---
+    function renderDocumentsTable(documents) {
+        const tbody = document.getElementById('documents-table-body');
+        tbody.innerHTML = '';
+
+        documents.forEach(doc => {
+            const tr = document.createElement('tr');
+            tr.innerHTML = `
+                <td><strong>📁 ${doc.name}</strong></td>
+                <td>${doc.date}</td>
+                <td><span class="badge-review">${doc.type}</span></td>
+                <td>${doc.size}</td>
+                <td>${doc.uploadedBy}</td>
+                <td>
+                    <button class="btn btn-outline-primary btn-sm" onclick="alert('Téléchargement du fichier de terrain (${doc.name}) simulé avec succès.')">
+                        ⬇ Ouvrir
+                    </button>
+                </td>
+            `;
+            tbody.appendChild(tr);
+        });
+    }
+
+    function getSectorAvatar(sector) {
+        if (sector.includes("Environnement")) return "🌿";
+        if (sector.includes("Agri")) return "🚜";
+        if (sector.includes("Genre")) return "♀";
+        if (sector.includes("Santé")) return "🏥";
+        return "🧬";
+    }
+    function getSectorColor(sector) {
+        if (sector.includes("Environnement")) return "#22c55e";
+        if (sector.includes("Agri")) return "#eab308";
+        if (sector.includes("Genre")) return "#ec4899";
+        if (sector.includes("Santé")) return "#ef4444";
+        return "#64748b";
+    }
+    function getSectorSDG(sector) {
+        if (sector.includes("Environnement")) return "ODD 7 / ODD 13";
+        if (sector.includes("Agri")) return "ODD 2 / ODD 15";
+        if (sector.includes("Genre")) return "ODD 5 - Égalité des Sexes";
+        if (sector.includes("Santé")) return "ODD 3 - Bonne Santé";
+        return "ODD 11 - Villes Durables";
+    }
+
+    // Traiter la soumission d'un TDR (Appel API externe ou locale)
+    async function processTDRSubmission() {
+        const text = document.getElementById('tdr-input-text').value;
+        if (!text.trim()) {
+            alert("Veuillez coller le contenu des Termes de Référence (TDR) avant d'analyser.");
+            return;
+        }
+
+        const btn = document.querySelector('button[onclick="app.processTDRSubmission()"]');
+        const originalText = btn.innerHTML;
+        btn.innerHTML = "⏳ Analyse en cours via API...";
+        btn.disabled = true;
+
+        try {
+            let proposal = null;
+            let sectorDetected = null;
+
+            if (window.USE_BACKEND) {
+                // Tenter d'utiliser Gemini via le serveur backend
+                const apiRes = await fetch('/api/analyze-tdr', {
+                    method: 'POST',
+                    headers: authHeaders(),
+                    body: JSON.stringify({ tdrText: text })
+                });
+
+                const data = await apiRes.json().catch(() => ({}));
+                if (!apiRes.ok || data.error) {
+                    if (data.error === "apiKey_missing") {
+                        DB.logEvent("SYSTEM", "Clé API Gemini absente côté serveur (.env). Analyse sectorielle de repli activée.");
+                    } else {
+                        DB.logEvent("SYSTEM", `Analyse Gemini indisponible (${data.error || 'HTTP ' + apiRes.status}). Repli local.`);
+                    }
+                    await AGENTS.analyzeTDRWithExternalAPI(text);
+                } else if (data.sector) {
+                        sectorDetected = data.sector;
+                        DB.logEvent("SYSTEM", `TDR analysé par Gemini ! Secteur détecté : ${data.sector}`);
+                        
+                        // Mettre à jour les métadonnées de l'agent spécialiste dans la DB
+                        DB.updateSpecialistAgent({
+                            sector: data.sector,
+                            title: data.title || `Expert en ${data.sector}`,
+                            avatar: getSectorAvatar(data.sector),
+                            color: getSectorColor(data.sector),
+                            bio: `Analyste d'expertise sectorielle en ${data.sector} pour la GESTION DES PROJETS ET PROGRAMME DU MALI.`,
+                            sdg: getSectorSDG(data.sector),
+                            recommendation: data.recommendation
+                        });
+                        
+                        // Mettre à jour l'agent en mémoire
+                        AGENTS.updateAgentSPECFromDb();
+                }
+            } else {
+                // Serveur injoignable : analyse sémantique locale (mots-clés)
+                await AGENTS.analyzeTDRWithExternalAPI(text);
+            }
+
+            // Générer la proposition d'activité locale à insérer
+            proposal = AGENTS.analyzeTDR(text);
+            proposal.assignedTo = "Spécialiste";
+            currentTDRProposal = proposal;
+
+            // Afficher l'aperçu du résultat
+            document.getElementById('tdr-res-title').innerText = proposal.title;
+            document.getElementById('tdr-res-budget').innerText = `${proposal.budget.toLocaleString()} USD`;
+            document.getElementById('tdr-res-quarter').innerText = proposal.quarter;
+            document.getElementById('tdr-res-output').innerText = proposal.output;
+            
+            document.getElementById('tdr-result-container').classList.remove('hidden');
+            
+            // Re-rendre le tableau de bord
+            renderAll();
+        } catch (err) {
+            alert("Erreur lors de l'analyse : " + err.message);
+        } finally {
+            btn.innerHTML = originalText;
+            btn.disabled = false;
+        }
+    }
+
+    function confirmTDRActivity() {
+        if (!currentTDRProposal) return;
+
+        // 1. Ajouter l'activité dans le Kanban
+        const newAct = DB.addActivity({
+            title: currentTDRProposal.title,
+            budget: currentTDRProposal.budget,
+            quarter: currentTDRProposal.quarter,
+            output: currentTDRProposal.output,
+            assignedTo: currentTDRProposal.assignedTo
+        });
+
+        // 2. Ajouter un enregistrement de document dans le centre documentaire
+        DB.addDocument({
+            name: `TDR_Atelier_${newAct.code.replace(/ /g, '')}.pdf`,
+            type: "TDR Analysé",
+            size: "145 KB",
+            uploadedBy: "Programme (IA)"
+        });
+
+        // 3. Ajouter une provision budgétaire (engagement prévisionnel, non encore liquidé)
+        DB.addTransaction({
+            activityId: newAct.id,
+            description: `Provision budgétaire : ${newAct.title}`,
+            amount: newAct.budget,
+            type: "provision",
+            status: "pending",
+            loggedBy: "Comptable"
+        });
+
+        alert(`Succès ! Nouvelle activité ${newAct.code} insérée dans le plan de travail. Budget alloué.`);
+        
+        // Reset l'UI du formulaire
+        document.getElementById('tdr-input-text').value = '';
+        document.getElementById('tdr-result-container').classList.add('hidden');
+        currentTDRProposal = null;
+        
+        renderAll();
+    }
+
+    // Traiter un fichier de données terrain CSV
+    function processCSVSubmission() {
+        const text = document.getElementById('csv-input-text').value;
+        if (!text.trim()) {
+            alert("Veuillez copier/coller les lignes CSV pour l'analyse.");
+            return;
+        }
+
+        try {
+            const results = AGENTS.analyzeCSVData(text);
+            
+            // Rendre le tableau
+            const tbody = document.getElementById('csv-res-tbody');
+            tbody.innerHTML = '';
+
+            results.forEach(res => {
+                const tr = document.createElement('tr');
+                tr.innerHTML = `
+                    <td><strong>${res.code}</strong></td>
+                    <td>${res.count} relevés</td>
+                    <td><strong class="text-primary">${res.mean} ${res.unit}</strong></td>
+                    <td>± ${res.stdDev}</td>
+                    <td><span class="text-green">${res.progressPercent}% cible</span></td>
+                `;
+                tbody.appendChild(tr);
+            });
+
+            // Insérer le document
+            DB.addDocument({
+                name: `Donnees_Terrain_Collecte_${Date.now().toString().substring(8)}.csv`,
+                type: "Données de Terrain",
+                size: `${Math.round(text.length / 100) / 10} KB`,
+                uploadedBy: "Suivi-Évaluation (IA)"
+            });
+
+            document.getElementById('csv-result-container').classList.remove('hidden');
+            document.getElementById('csv-input-text').value = '';
+            
+            // Re-rendre
+            renderAll();
+            alert("Données statistiques de terrain intégrées avec succès. Indicateurs réévalués !");
+        } catch (e) {
+            alert("Erreur lors de l'analyse statistique : " + e.message);
+        }
+    }
+
+    // --- RENDU D'ONGLET : Rapports ---
+    function previewAgentReport(agentId) {
+        const report = AGENTS.generateAgentReport(agentId);
+        showReportModal(report.title, report.contentHtml);
+    }
+
+    function previewFinalReport() {
+        const report = AGENTS.generateFinalDecisionReport();
+        showReportModal(report.title, report.contentHtml);
+    }
+
+    function previewAgentTDR() {
+        const agentId = document.getElementById('tdr-agent-selector').value;
+        const report = AGENTS.generateAgentTDR(agentId);
+        showReportModal(report.title, report.contentHtml);
+    }
+
+    function showReportModal(title, html) {
+        document.getElementById('modal-report-title').innerText = title;
+        document.getElementById('modal-report-body').innerHTML = html;
+        document.getElementById('report-modal').classList.remove('hidden');
+    }
+
+    function closeReportModal() {
+        document.getElementById('report-modal').classList.add('hidden');
+    }
+
+    // --- RENDU D'ONGLET : Console de Coordination (Chat) ---
+    function renderChatAgentsList() {
+        if (AGENTS.updateAgentSPECFromDb) AGENTS.updateAgentSPECFromDb();
+        const list = document.getElementById('chat-members-list');
+        list.innerHTML = '';
+
+        for (const [id, agent] of Object.entries(AGENTS.AGENTS)) {
+            const card = document.createElement('div');
+            card.className = 'chat-member-card';
+            card.innerHTML = `
+                <span class="cmc-avatar">${agent.avatar}</span>
+                <div>
+                    <div class="cmc-name">${agent.name}</div>
+                    <div style="font-size: 0.7rem; color: var(--text-muted);">${agent.role}</div>
+                </div>
+            `;
+            list.appendChild(card);
+        }
+    }
+
+    function sendAgentInitialWelcome() {
+        const container = document.getElementById('chat-messages-container');
+        container.innerHTML = '';
+        appendChatMessage("PM", "Bonjour ! Je suis le Chef de Projet (PM) de l'équipe de coordination de la GESTION DES PROJETS ET PROGRAMME DU MALI.\n\nMes collaborateurs Comptable, Financier, Programme, Suivi-Évaluation et Spécialiste Sectoriel sont connectés. Comment puis-je vous aider ?\n\nVous pouvez me demander un bilan financier, un bilan d'évaluation ODD, lancer une réunion d'alignement inter-agents (tapez 'lancer une réunion'), ou déposer vos TDR pour analyse.");
+    }
+
+    function appendChatMessage(senderId, text) {
+        const container = document.getElementById('chat-messages-container');
+        const bubble = document.createElement('div');
+        
+        const isUser = senderId === 'USER';
+        bubble.className = `chat-bubble ${isUser ? 'user-bubble' : ''}`;
+        
+        const avatar = isUser ? '👤' : AGENTS.AGENTS[senderId].avatar;
+        const name = isUser ? 'Vous (Directeur National)' : AGENTS.AGENTS[senderId].name;
+        
+        bubble.innerHTML = `
+            <div class="bubble-avatar">${avatar}</div>
+            <div class="bubble-content">
+                <div class="bubble-sender sender-${senderId}">${name}</div>
+                <div class="bubble-text">${text}</div>
+            </div>
+        `;
+        
+        container.appendChild(bubble);
+        container.scrollTop = container.scrollHeight;
+    }
+
+    async function sendUserMessage() {
+        const input = document.getElementById('chat-user-input');
+        const text = input.value.trim();
+        if (!text) return;
+
+        appendChatMessage('USER', text);
+        input.value = '';
+
+        if (window.USE_BACKEND) {
+            // Extraire l'historique récent de l'UI
+            const history = [];
+            const bubbles = document.querySelectorAll('.chat-bubble');
+            bubbles.forEach(b => {
+                const nameNode = b.querySelector('.bubble-sender');
+                const textNode = b.querySelector('.bubble-text');
+                if (nameNode && textNode) {
+                    history.push({
+                        sender: nameNode.innerText,
+                        text: textNode.innerText
+                    });
+                }
+            });
+
+            // Afficher l'indicateur de saisie global
+            const indicator = document.getElementById('agent-typing-indicator');
+            document.getElementById('typing-avatar').innerText = "🧬";
+            document.getElementById('typing-name').innerText = "Coordination IA";
+            indicator.classList.remove('hidden');
+
+            try {
+                const dbSpec = DB.getSpecialistAgent();
+                const chatRes = await fetch('/api/chat', {
+                    method: 'POST',
+                    headers: authHeaders(),
+                    body: JSON.stringify({
+                        message: text,
+                        history: history,
+                        currentSector: dbSpec.sector
+                    })
+                });
+
+                const steps = await chatRes.json().catch(() => ({}));
+                indicator.classList.add('hidden');
+                if (chatRes.ok && Array.isArray(steps)) {
+                    executeCoordinationSequence(steps.filter(s => AGENTS.AGENTS[s.agent]), 0);
+                } else {
+                    DB.logEvent("SYSTEM", steps.error === "apiKey_missing"
+                        ? "Clé API Gemini absente côté serveur (.env). Réponses de coordination simulées."
+                        : `IA serveur indisponible (${steps.error || 'HTTP ' + chatRes.status}). Réponses simulées.`);
+                    const localSteps = AGENTS.runAgentCoordination(text);
+                    executeCoordinationSequence(localSteps, 0);
+                }
+            } catch (err) {
+                console.error("[Chat API Error]", err);
+                indicator.classList.add('hidden');
+                const localSteps = AGENTS.runAgentCoordination(text);
+                executeCoordinationSequence(localSteps, 0);
+            }
+        } else {
+            // Simulation locale
+            const steps = AGENTS.runAgentCoordination(text);
+            executeCoordinationSequence(steps, 0);
+        }
+    }
+
+    function sendSuggestedQuery(text) {
+        const input = document.getElementById('chat-user-input');
+        if (input) {
+            input.value = text;
+            sendUserMessage();
+        }
+    }
+
+    function executeCoordinationSequence(steps, index) {
+        const indicator = document.getElementById('agent-typing-indicator');
+        
+        if (index >= steps.length) {
+            indicator.classList.add('hidden');
+            return;
+        }
+
+        const step = steps[index];
+        const agent = AGENTS.AGENTS[step.agent];
+
+        // Configurer l'indicateur de saisie
+        document.getElementById('typing-avatar').innerText = agent.avatar;
+        document.getElementById('typing-name').innerText = agent.name;
+        indicator.classList.remove('hidden');
+        
+        // Auto-scroll pour voir l'indicateur
+        const container = document.getElementById('chat-messages-container');
+        container.scrollTop = container.scrollHeight;
+
+        // Délai de réflexion simulé
+        setTimeout(() => {
+            indicator.classList.add('hidden');
+            
+            // Enregistrer la pensée dans les logs techniques
+            DB.logEvent(agent.name, `[Pensée de coordination] ${step.thought}`);
+            
+            // Afficher le message d'agent
+            appendChatMessage(step.agent, step.message);
+            
+            // Étape suivante
+            executeCoordinationSequence(steps, index + 1);
+        }, 1500);
+    }
+
+    function clearChat() {
+        sendAgentInitialWelcome();
+    }
+
+    // --- RENDU D'ONGLET : Exploration Database ---
+    function renderDatabaseTable() {
+        const tableData = DB.getDbState()[activeDbTable] || [];
+        
+        const thead = document.querySelector('#db-data-table thead');
+        const tbody = document.querySelector('#db-data-table tbody');
+        
+        thead.innerHTML = '';
+        tbody.innerHTML = '';
+
+        if (tableData.length === 0) {
+            tbody.innerHTML = '<tr><td colspan="5" style="text-align: center; color: var(--text-muted);">Table vide.</td></tr>';
+            return;
+        }
+
+        // Récupérer les clés pour former les en-têtes
+        const keys = Object.keys(tableData[0]);
+        
+        const headerTr = document.createElement('tr');
+        keys.forEach(k => {
+            const th = document.createElement('th');
+            th.innerText = k;
+            headerTr.appendChild(th);
+        });
+        thead.appendChild(headerTr);
+
+        // Peupler le tableau
+        tableData.forEach(row => {
+            const tr = document.createElement('tr');
+            keys.forEach(k => {
+                const td = document.createElement('td');
+                const val = row[k];
+                if (typeof val === 'object' && val !== null) {
+                    td.innerText = JSON.stringify(val);
+                } else {
+                    td.innerText = val;
+                }
+                tr.appendChild(td);
+            });
+            tbody.appendChild(tr);
+        });
+    }
+
+    // Exporter la DB locale en fichier JSON
+    function exportDatabase() {
+        const stateStr = JSON.stringify(DB.getDbState(), null, 2);
+        if (!stateStr) return;
+
+        const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(stateStr);
+        const downloadAnchor = document.createElement('a');
+        downloadAnchor.setAttribute("href", dataStr);
+        downloadAnchor.setAttribute("download", "pnud_db_backup.json");
+        document.body.appendChild(downloadAnchor);
+        downloadAnchor.click();
+        downloadAnchor.remove();
+        
+        DB.logEvent("SYSTEM", "Base de données exportée avec succès sous format JSON.");
+    }
+
+    // Importer une DB locale depuis un fichier JSON
+    function importDatabase(event) {
+        const file = event.target.files[0];
+        if (!file) return;
+
+        const reader = new FileReader();
+        reader.onload = async function(e) {
+            try {
+                const parsed = JSON.parse(e.target.result);
+                // Vérification simple du schéma
+                if (parsed.project && parsed.activities && parsed.indicators) {
+                    delete parsed._meta;
+                    DB.saveDbState(parsed);
+                    if (window.GPROJETS_API) await window.GPROJETS_API.flushPendingSave();
+                    alert("Import de la base de données de la GESTION DES PROJETS ET PROGRAMME DU MALI effectué avec succès. Rechargement...");
+                    location.reload();
+                } else {
+                    alert("Erreur de schéma : Le fichier JSON ne correspond pas à une base de GESTION DES PROJETS ET PROGRAMME DU MALI valide.");
+                }
+            } catch (err) {
+                alert("Erreur lors de la lecture du fichier JSON : " + err.message);
+            }
+        };
+        reader.readAsText(file);
+    }
+
+    // --- Gestion des Formulaires et Modals ---
+    function showNewActivityModal() {
+        const select = document.getElementById('act-output');
+        if (select) {
+            const state = DB.getDbState();
+            const existing = [...new Set((state.activities || []).map(a => String(a.output || '').trim()).filter(Boolean))];
+            const options = existing.length > 0
+                ? existing
+                : ['Produit 1 : Composante Principale', 'Produit 2 : Renforcement & Inclusion', 'Produit 3 : Suivi & Gouvernance'];
+            select.innerHTML = '';
+            options.forEach(label => {
+                const opt = document.createElement('option');
+                opt.value = label;
+                opt.innerText = label;
+                select.appendChild(opt);
+            });
+        }
+        document.getElementById('activity-modal').classList.remove('hidden');
+    }
+
+    function closeActivityModal() {
+        document.getElementById('activity-modal').classList.add('hidden');
+    }
+
+    function submitActivityForm(e) {
+        e.preventDefault();
+        const title = document.getElementById('act-title').value;
+        const budget = parseInt(document.getElementById('act-budget').value);
+        const quarter = document.getElementById('act-quarter').value;
+        const output = document.getElementById('act-output').value;
+        const assignedTo = document.getElementById('act-assigned').value;
+
+        const newAct = DB.addActivity({ title, budget, quarter, output, assignedTo });
+
+        // Enregistrer la provision budgétaire (prévisionnelle, non encore liquidée)
+        DB.addTransaction({
+            activityId: newAct.id,
+            description: `Provision : ${title}`,
+            amount: budget,
+            type: "provision",
+            status: "pending",
+            loggedBy: "Comptable"
+        });
+
+        closeActivityModal();
+        document.getElementById('activity-form').reset();
+        renderAll();
+
+        alert("Activité enregistrée avec succès.");
+    }
+
+    function showNewIndicatorModal() {
+        document.getElementById('indicator-modal').classList.remove('hidden');
+    }
+
+    document.closeIndicatorModal = function() {
+        document.getElementById('indicator-modal').classList.add('hidden');
+    }
+
+    function submitIndicatorForm(e) {
+        e.preventDefault();
+        const name = document.getElementById('ind-name').value;
+        const baseline = parseInt(document.getElementById('ind-baseline').value);
+        const target = parseInt(document.getElementById('ind-target').value);
+        const unit = document.getElementById('ind-unit').value;
+        const sdg = document.getElementById('ind-sdg').value;
+
+        const state = DB.getDbState();
+        const newInd = {
+            id: "ind_" + Date.now(),
+            code: `Ind ${state.indicators.length + 1}.1`,
+            name: name,
+            baseline: baseline,
+            target: target,
+            current: baseline, // Par défaut la valeur actuelle est la référence
+            unit: unit,
+            sdg: sdg,
+            outputId: "Produit 2",
+            category: "Général",
+            lastUpdated: new Date().toISOString().split('T')[0]
+        };
+
+        state.indicators.push(newInd);
+        DB.saveDbState(state);
+        DB.logEvent("Suivi-Evaluation", `Nouvel indicateur créé : ${newInd.code} - ${newInd.name}`);
+
+        document.getElementById('indicator-modal').classList.add('hidden');
+        document.getElementById('indicator-form').reset();
+        renderAll();
+        
+        alert("Indicateur enregistré avec succès.");
+    }
+
+    // Rendre les fonctions d'interface accessibles à l'objet global window
+    return {
+        init,
+        changeActivityStatus,
+        processTDRSubmission,
+        confirmTDRActivity,
+        processCSVSubmission,
+        previewAgentReport,
+        previewFinalReport,
+        closeReportModal,
+        sendUserMessage,
+        sendSuggestedQuery,
+        clearChat,
+        exportDatabase,
+        importDatabase,
+        showNewActivityModal,
+        closeActivityModal,
+        submitActivityForm,
+        showNewIndicatorModal,
+        closeIndicatorModal: function() { document.getElementById('indicator-modal').classList.add('hidden'); },
+        submitIndicatorForm,
+        showUpdateIndicatorPrompt,
+        previewAgentTDR,
+        renderAll,
+        showAuthModal,
+        closeAuthModal,
+        switchAuthMode,
+        submitAuthForm,
+        startOfflineDemo,
+        logout,
+        changeProject,
+        showProjectModal,
+        closeProjectModal,
+        submitProjectForm,
+        onProjectSeedChange,
+        importProjectDocument,
+        applyPendingImport,
+        cancelPendingImport,
+        editProjectBudget,
+        deleteCurrentProject,
+        resetCurrentProject
+    };
+})();
+window.app = app;
+
+// Lancer au chargement de la page
+window.addEventListener('DOMContentLoaded', () => {
+    app.init();
+});
