@@ -1252,6 +1252,8 @@ body {
     left: 0;
     width: 100vw;
     height: 100vh;
+    padding: 20px;
+    box-sizing: border-box;
     background: rgba(0, 0, 0, 0.75);
     backdrop-filter: blur(8px);
     display: flex;
@@ -1598,13 +1600,96 @@ body {
     border-color: #fbbf24;
 }
 
-.billing-modal { max-width: 720px; width: 95%; }
+.billing-modal {
+    max-width: 740px;
+    width: 100%;
+    max-height: 88vh;
+    display: flex;
+    flex-direction: column;
+    box-sizing: border-box;
+}
+.billing-modal *, .billing-modal *::before, .billing-modal *::after {
+    box-sizing: border-box;
+}
+.billing-modal .modal-header {
+    flex-shrink: 0;
+    padding: 16px 24px;
+}
+.billing-modal .modal-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    padding: 20px 24px;
+    overflow-y: auto;
+    overflow-x: hidden;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(148, 163, 184, 0.35) transparent;
+}
+.billing-modal .modal-body::-webkit-scrollbar { width: 6px; }
+.billing-modal .modal-body::-webkit-scrollbar-track { background: transparent; }
+.billing-modal .modal-body::-webkit-scrollbar-thumb {
+    background: rgba(148, 163, 184, 0.3);
+    border-radius: 3px;
+}
+.billing-modal .modal-body::-webkit-scrollbar-thumb:hover {
+    background: rgba(148, 163, 184, 0.5);
+}
+
+.billing-modal .form-row {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+    margin-bottom: 14px;
+}
+.billing-modal .form-row .form-group {
+    margin-bottom: 0;
+    min-width: 0;
+}
+.billing-modal .form-group {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-bottom: 14px;
+    min-width: 0;
+}
+.billing-modal .form-label {
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: var(--text-muted);
+    line-height: 1.3;
+}
+.billing-modal .form-input,
+.billing-modal .form-select,
+.billing-modal .form-textarea {
+    width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+    padding: 10px 12px;
+    font-family: var(--font-body);
+    font-size: 0.85rem;
+    line-height: 1.4;
+    border-radius: var(--radius-sm);
+}
+.billing-modal .form-input,
+.billing-modal .form-select {
+    min-height: 42px;
+}
+.billing-modal .form-textarea {
+    height: auto;
+    min-height: 76px;
+    resize: vertical;
+}
+@media (max-width: 640px) {
+    .billing-modal .modal-header { padding: 14px 18px; }
+    .billing-modal .modal-body { padding: 16px 18px; }
+    .billing-modal .form-row { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+}
+
 .billing-current-summary {
     background: rgba(15, 23, 42, 0.65);
     border: 1px solid var(--border-glass);
     border-radius: var(--radius-md);
-    padding: 12px;
-    margin-bottom: 14px;
+    padding: 12px 14px;
+    margin-bottom: 16px;
     font-size: 0.82rem;
     display: flex;
     flex-direction: column;
@@ -1642,19 +1727,23 @@ body {
 
 .billing-plans-grid {
     display: grid;
-    grid-template-columns: repeat(2, 1fr);
-    gap: 12px;
-    margin-bottom: 16px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
+    margin-bottom: 18px;
 }
 @media (max-width: 640px) {
-    .billing-plans-grid { grid-template-columns: 1fr; }
+    .billing-plans-grid { grid-template-columns: minmax(0, 1fr); }
 }
 .billing-plan-card {
+    min-width: 0;
+    box-sizing: border-box;
     background: rgba(15, 23, 42, 0.55);
     border: 1px solid var(--border-glass);
     border-radius: var(--radius-md);
-    padding: 12px;
+    padding: 14px 16px;
     cursor: pointer;
+    display: flex;
+    flex-direction: column;
     transition: border-color 0.2s, transform 0.15s, background 0.2s;
 }
 .billing-plan-card:hover { border-color: var(--color-primary-light); transform: translateY(-1px); }
@@ -1729,34 +1818,53 @@ body {
     background: rgba(15, 23, 42, 0.72);
     border: 1px solid rgba(56, 189, 248, 0.35);
     border-radius: var(--radius-md);
-    padding: 10px 14px;
-    margin-bottom: 12px;
+    padding: 14px 16px;
+    margin-bottom: 14px;
     display: flex;
     flex-direction: column;
-    gap: 5px;
+    gap: 10px;
 }
 .billing-amount-main {
     display: flex;
     justify-content: space-between;
-    align-items: center;
-    gap: 10px;
+    align-items: baseline;
+    gap: 12px 18px;
     flex-wrap: wrap;
 }
-.billing-amount-label { font-size: 0.82rem; color: var(--text-muted); }
+.billing-amount-label {
+    font-size: 0.84rem;
+    color: var(--text-muted);
+    line-height: 1.4;
+}
 .billing-amount-label strong { color: var(--text-main); }
-.billing-amount-value { font-family: var(--font-header); font-size: 1.15rem; font-weight: 800; color: var(--color-primary-light); }
+.billing-amount-value {
+    font-family: var(--font-header);
+    font-size: 1.25rem;
+    font-weight: 800;
+    color: var(--color-primary-light);
+    white-space: nowrap;
+    letter-spacing: 0.01em;
+}
 .billing-savings-badge {
-    font-size: 0.74rem;
+    display: inline-flex;
+    align-items: center;
+    align-self: flex-start;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: rgba(16, 185, 129, 0.14);
+    border: 1px solid rgba(16, 185, 129, 0.35);
+    font-size: 0.76rem;
     color: var(--color-emerald);
     font-weight: 600;
+    line-height: 1.3;
 }
 
 .billing-instructions-box {
     border-radius: var(--radius-md);
-    padding: 10px 12px;
-    margin-bottom: 12px;
-    font-size: 0.8rem;
-    line-height: 1.45;
+    padding: 12px 14px;
+    margin-bottom: 14px;
+    font-size: 0.81rem;
+    line-height: 1.5;
 }
 .billing-instructions-box .instr-title { font-weight: 700; margin-bottom: 4px; }
 .billing-instructions-box p { margin: 0; color: var(--text-main); }
@@ -1796,13 +1904,13 @@ body {
 }
 .receipt-grid {
     display: grid;
-    grid-template-columns: repeat(2, 1fr);
-    gap: 6px 14px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px 16px;
     font-size: 0.79rem;
     color: var(--text-muted);
 }
 @media (max-width: 640px) {
-    .receipt-grid { grid-template-columns: 1fr; }
+    .receipt-grid { grid-template-columns: minmax(0, 1fr); }
 }
 .receipt-grid strong { color: var(--text-main); }
 .receipt-operator {
