@@ -56,6 +56,22 @@
                     <div class="session-user" id="session-user">
                         <span class="session-avatar">⏳</span><span class="session-name">Connexion…</span>
                     </div>
+                    <div class="session-billing-box hidden" id="session-billing-box">
+                        <div class="quota-row">
+                            <span>📁 Projets</span>
+                            <strong id="quota-projects">0 / 1</strong>
+                        </div>
+                        <div class="quota-row">
+                            <span>🤖 Imports IA (mois)</span>
+                            <strong id="quota-ai">0 / 2</strong>
+                        </div>
+                        <div class="quota-row">
+                            <span>💬 Agents (jour)</span>
+                            <strong id="quota-agents">0 / 10</strong>
+                        </div>
+                        <div class="billing-pending-pill hidden" id="sidebar-pending-billing">⏳ Demande en cours de vérification</div>
+                        <button class="session-btn session-btn-upgrade w-100" onclick="app.showBillingModal()">⭐ Passer Pro / Facture</button>
+                    </div>
                     <div class="session-project-row hidden" id="session-project-row">
                         <div class="project-label">PROJET ACTIF</div>
                         <select id="project-selector" class="form-select session-select" onchange="app.changeProject(this.value)"></select>
@@ -809,6 +825,113 @@ ind_4, 42, Zone Est Coop, 2026-07-21"></textarea>
                     <div class="auth-error" id="project-error"></div>
                     <button type="submit" class="btn btn-primary w-100 mt-15">Créer et ouvrir le projet</button>
                 </form>
+            </div>
+        </div>
+    </div>
+
+    <!-- MODAL: Monétisation / Licence & Facture Proforma (MAÏDJOUR CONSULTING) -->
+    <div id="billing-modal" class="modal-overlay hidden">
+        <div class="modal-content form-modal billing-modal">
+            <div class="modal-header">
+                <h4 class="modal-title">⭐ Passer Pro / Demande de Licence & Facture</h4>
+                <button class="modal-close" onclick="app.closeBillingModal()">×</button>
+            </div>
+            <div class="modal-body">
+                <div class="billing-current-summary" id="billing-current-summary">
+                    Chargement de votre formule et de vos quotas…
+                </div>
+
+                <div class="billing-plans-grid" id="billing-plans-grid">
+                    <div class="billing-plan-card" data-plan="PRO" onclick="app.selectBillingPlan('PRO')">
+                        <div class="plan-card-head">
+                            <strong>PRO</strong>
+                            <span class="plan-badge">Recommandé</span>
+                        </div>
+                        <div class="plan-card-title">Consultant & PME Pro</div>
+                        <div class="plan-card-price">25 000 FCFA / mois<br><small>ou 240 000 FCFA / an</small></div>
+                        <ul class="plan-card-list">
+                            <li>10 projets maximum</li>
+                            <li>50 analyses / imports IA / mois</li>
+                            <li>200 messages d'agents / jour</li>
+                            <li>Exports complets sans filigrane</li>
+                        </ul>
+                    </div>
+                    <div class="billing-plan-card" data-plan="ENTERPRISE" onclick="app.selectBillingPlan('ENTERPRISE')">
+                        <div class="plan-card-head">
+                            <strong>ENTERPRISE</strong>
+                            <span class="plan-badge plan-badge-org">Institution</span>
+                        </div>
+                        <div class="plan-card-title">ONG / Projet / Institution</div>
+                        <div class="plan-card-price">1 200 000 FCFA / an<br><small>Facturation annuelle</small></div>
+                        <ul class="plan-card-list">
+                            <li>100 projets maximum</li>
+                            <li>500 analyses / imports IA / mois</li>
+                            <li>2 000 messages d'agents / jour</li>
+                            <li>Exports sans filigrane & Facture proforma</li>
+                        </ul>
+                    </div>
+                </div>
+
+                <form id="billing-form" onsubmit="app.submitBillingRequest(event)">
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label class="form-label" for="billing-plan">Plan souhaité</label>
+                            <select id="billing-plan" class="form-select" onchange="app.updateBillingPricePreview()">
+                                <option value="PRO">PRO — Consultant & PME Pro</option>
+                                <option value="ENTERPRISE">ENTERPRISE — ONG / Projet / Institution</option>
+                            </select>
+                        </div>
+                        <div class="form-group">
+                            <label class="form-label" for="billing-cycle">Cycle de facturation</label>
+                            <select id="billing-cycle" class="form-select" onchange="app.updateBillingPricePreview()">
+                                <option value="MONTHLY">Mensuel (25 000 FCFA)</option>
+                                <option value="ANNUAL" selected>Annuel (240 000 FCFA)</option>
+                            </select>
+                        </div>
+                    </div>
+
+                    <div class="form-group">
+                        <label class="form-label" for="billing-payment-method">Mode de paiement (Mali)</label>
+                        <select id="billing-payment-method" class="form-select" onchange="app.updateBillingPricePreview()">
+                            <option value="ORANGE_MONEY">🟠 Orange Money</option>
+                            <option value="MOOV_MONEY">🔵 Moov Money</option>
+                            <option value="BANK_TRANSFER">🏦 Virement bancaire / Bon de commande</option>
+                            <option value="PROFORMA">📄 Demande de Facture Proforma</option>
+                        </select>
+                        <p class="import-hint" id="billing-payment-hint">Montant estimé : 240 000 FCFA — Transfert Orange Money au +223 74 70 54 75.</p>
+                    </div>
+
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label class="form-label" for="billing-org">Organisation / Structure *</label>
+                            <input type="text" id="billing-org" class="form-input" required placeholder="Ex: Cabinet, ONG, Unité de Projet…">
+                        </div>
+                        <div class="form-group">
+                            <label class="form-label" for="billing-ref">Référence de paiement / N° transaction</label>
+                            <input type="text" id="billing-ref" class="form-input" placeholder="Ex: OM-2026-XXXX (optionnel pour Proforma)">
+                        </div>
+                    </div>
+
+                    <div class="form-group">
+                        <label class="form-label" for="billing-notes">Précisions (adresse de facturation, NIF, contact…)</label>
+                        <textarea id="billing-notes" class="form-textarea" rows="2" placeholder="Optionnel : nom du responsable, téléphone WhatsApp, NIF pour facture proforma…"></textarea>
+                    </div>
+
+                    <div class="billing-contact-box">
+                        <div class="billing-contact-title">🏢 Opérateur & Facturation — MAÏDJOUR CONSULTING (Bamako, Mali)</div>
+                        <div class="billing-contact-lines">
+                            <span>📞 Orange Money / Moov Money / WhatsApp : <strong>+223 74 70 54 75</strong></span>
+                            <span>✉️ E-mail & Facturation : <strong>atokomabarry@gmail.com</strong></span>
+                            <span>🌐 Plateforme : <strong>https://www.gprojets.org</strong></span>
+                        </div>
+                    </div>
+
+                    <div class="auth-error" id="billing-error"></div>
+                    <div class="billing-success" id="billing-success"></div>
+                    <button type="submit" class="btn btn-primary w-100 mt-15" id="billing-submit-btn">Envoyer la demande d'activation / Facture</button>
+                </form>
+
+                <div id="billing-pending-list" class="billing-pending-list hidden"></div>
             </div>
         </div>
     </div>

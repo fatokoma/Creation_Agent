@@ -9,7 +9,7 @@ const path = require('path');
 const { GoogleGenerativeAI } = require('@google/generative-ai');
 require('dotenv').config();
 
-const { registerUser, loginUser, authMiddleware, optionalAuth, updateUserPlan, findUserById } = require('./lib/auth');
+const { registerUser, loginUser, authMiddleware, optionalAuth, updateUserPlan, findUserById, findUserByEmail } = require('./lib/auth');
 const {
   getUserProjects,
   loadProjectData,
@@ -19,6 +19,16 @@ const {
   getOrCreateDefaultProject,
   getProjectMeta
 } = require('./lib/projects');
+const {
+  PLANS,
+  OPERATOR_CONTACT,
+  normalizePlan,
+  checkQuota,
+  consumeQuota,
+  createUpgradeRequest,
+  approveUpgradeRequests,
+  buildBillingSummary
+} = require('./lib/monetization');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -79,6 +89,16 @@ app.get('/api/projects', authMiddleware, (req, res) => {
 
 app.post('/api/projects', authMiddleware, (req, res) => {
   try {
+    const existingProjects = getUserProjects(req.user.id);
+    const quota = checkQuota(req.user, 'projects', { projectCount: existingProjects.length });
+    if (!quota.allowed) {
+      return res.status(402).json({
+        error: quota.message,
+        code: 'QUOTA_EXCEEDED',
+        quota
+      });
+    }
+
     const { name, code, seedDemo } = req.body;
     const result = createProject(req.user.id, {
       name: name || 'Nouveau Projet',
@@ -158,9 +178,21 @@ app.post('/api/state', authMiddleware, (req, res) => {
   }
 });
 
-// ---------- GEMINI (inchangé, protégé) ----------
+// ---------- GEMINI (inchangé, protégé + quotas) ----------
 app.post('/api/analyze-tdr', optionalAuth, async (req, res) => {
   const { tdrText, mode, fileBase64, mimeType } = req.body;
+
+  // Vérification quota mensuel d'analyses/imports IA
+  if (req.user) {
+    const quota = checkQuota(req.user, 'ai_imports');
+    if (!quota.allowed) {
+      return res.status(402).json({
+        error: quota.message,
+        code: 'QUOTA_EXCEEDED',
+        quota
+      });
+    }
+  }
 
   // ---- Mode "project" (optionnel) : extraction complète d'un document projet ----
   if (mode === 'project') {
@@ -200,7 +232,9 @@ Réponds EXCLUSIVEMENT par un objet JSON valide (sans markdown) de la forme :
       text = text.replace(/```json/gi, '').replace(/```/g, '').trim();
       const start = text.indexOf('{');
       const end = text.lastIndexOf('}');
-      return res.json(JSON.parse(text.slice(start, end + 1)));
+      const parsed = JSON.parse(text.slice(start, end + 1));
+      if (req.user) consumeQuota(req.user.id, 'ai_imports');
+      return res.json(parsed);
     } catch (err) {
       console.error('Erreur API Gemini (Projet):', err);
       return res.status(500).json({ error: 'Échec de l\'extraction Gemini : ' + err.message });
@@ -248,6 +282,7 @@ ${tdrText}
     let text = result.response.text().trim();
     text = text.replace(/```json/gi, '').replace(/```/g, '').trim();
     const jsonRes = JSON.parse(text);
+    if (req.user) consumeQuota(req.user.id, 'ai_imports');
     return res.json(jsonRes);
   } catch (err) {
     console.error('Erreur API Gemini (TDR):', err);
@@ -258,6 +293,18 @@ ${tdrText}
 app.post('/api/chat', optionalAuth, async (req, res) => {
   const { message, history, currentSector } = req.body;
   if (!message) return res.status(400).json({ error: 'Le message de l\'utilisateur est requis.' });
+
+  // Vérification quota journalier de messages d'agents
+  if (req.user) {
+    const quota = checkQuota(req.user, 'agent_messages');
+    if (!quota.allowed) {
+      return res.status(429).json({
+        error: quota.message,
+        code: 'QUOTA_EXCEEDED',
+        quota
+      });
+    }
+  }
 
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) return res.json({ error: 'apiKey_missing' });
@@ -302,6 +349,7 @@ Réponds EXCLUSIVEMENT sous la forme d'un tableau JSON valide d'objets représen
     let text = result.response.text().trim();
     text = text.replace(/```json/gi, '').replace(/```/g, '').trim();
     const jsonRes = JSON.parse(text);
+    if (req.user) consumeQuota(req.user.id, 'agent_messages');
     return res.json(jsonRes);
   } catch (err) {
     console.error('Erreur API Gemini (Chat):', err);
@@ -408,12 +456,73 @@ app.post('/api/webhooks/stripe', express.raw({ type: 'application/json' }), asyn
   res.json({ received: true });
 });
 
+// ---------- MONÉTISATION, QUOTAS & LICENCES (MARCHÉ MALIEN) ----------
 app.get('/api/billing/status', authMiddleware, (req, res) => {
-  res.json({
-    plan: req.user.plan,
-    status: req.user.subscription_status,
-    stripe_customer_id: req.user.stripe_customer_id
-  });
+  try {
+    const projectCount = getUserProjects(req.user.id).length;
+    const summary = buildBillingSummary(req.user, projectCount);
+    res.json(summary);
+  } catch (err) {
+    console.error('Erreur /api/billing/status:', err);
+    res.status(500).json({ error: 'Impossible de charger le statut de facturation.' });
+  }
+});
+
+app.post('/api/billing/request-upgrade', authMiddleware, (req, res) => {
+  try {
+    const requestRecord = createUpgradeRequest(req.user, req.body || {});
+    const projectCount = getUserProjects(req.user.id).length;
+    res.status(201).json({
+      status: 'PENDING_VERIFICATION',
+      message: `Demande d'activation ${requestRecord.targetPlan} enregistrée. MAÏDJOUR CONSULTING (${OPERATOR_CONTACT.phone} / ${OPERATOR_CONTACT.email}) procédera à la vérification et à l'activation.`,
+      request: requestRecord,
+      billing: buildBillingSummary(req.user, projectCount)
+    });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/billing/admin/activate', authMiddleware, (req, res) => {
+  try {
+    const adminEmail = (process.env.ADMIN_EMAIL || OPERATOR_CONTACT.email).trim().toLowerCase();
+    if (!req.user || String(req.user.email || '').trim().toLowerCase() !== adminEmail) {
+      return res.status(403).json({ error: 'Accès refusé : droits administrateur requis.' });
+    }
+
+    const { userId, email, targetPlan, plan, requestId } = req.body || {};
+    const rawPlan = String(targetPlan || plan || '').trim().toUpperCase();
+    if (!PLANS[rawPlan]) {
+      return res.status(400).json({ error: 'Plan invalide. Valeurs autorisées : FREE, PRO, ENTERPRISE.' });
+    }
+    const normalizedPlan = normalizePlan(rawPlan);
+
+    const targetUser = userId
+      ? findUserById(userId)
+      : (email ? findUserByEmail(email) : null);
+    if (!targetUser) {
+      return res.status(404).json({ error: 'Compte utilisateur cible introuvable (indiquez userId ou email).' });
+    }
+
+    const updatedUser = updateUserPlan(targetUser.id, normalizedPlan, 'active');
+    const approvedRequests = approveUpgradeRequests({
+      requestId,
+      userId: targetUser.id,
+      targetPlan: normalizedPlan,
+      approvedBy: req.user.email
+    });
+
+    console.log(`[Billing Admin] ${req.user.email} a activé le plan ${normalizedPlan} pour ${targetUser.email}`);
+    res.json({
+      status: 'activated',
+      plan: normalizedPlan,
+      user: updatedUser,
+      approvedRequests
+    });
+  } catch (err) {
+    console.error('Erreur /api/billing/admin/activate:', err);
+    res.status(500).json({ error: err.message });
+  }
 });
 
 // ---------- HEALTH ----------

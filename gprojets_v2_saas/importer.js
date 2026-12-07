@@ -491,6 +491,9 @@
                 if (res && !res.error) ai = normalizeExtraction(res);
                 else aiError = res && res.error;
             } catch (err) {
+                if (err && (err.status === 402 || err.status === 429 || err.code === 'QUOTA_EXCEEDED')) {
+                    throw err;
+                }
                 aiError = err.message;
             }
         }

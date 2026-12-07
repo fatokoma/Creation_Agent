@@ -217,6 +217,8 @@ async function apiFetch(url, options = {}) {
     if (!res.ok) {
         const err = new Error((body && body.error) || ('HTTP ' + res.status));
         err.status = res.status;
+        err.code = body && body.code;
+        err.quota = body && body.quota;
         throw err;
     }
     return body;
@@ -279,6 +281,21 @@ async function loadProject(projectId) {
 async function switchProject(projectId) {
     await flushPendingSave();
     localStorage.setItem(ACTIVE_PROJECT_KEY, projectId);
+}
+
+async function getBillingStatus() {
+    const data = await apiFetch('/api/billing/status');
+    window.BILLING_STATUS = data;
+    return data;
+}
+
+async function requestUpgrade(payload) {
+    const data = await apiFetch('/api/billing/request-upgrade', {
+        method: 'POST',
+        body: JSON.stringify(payload)
+    });
+    if (data && data.billing) window.BILLING_STATUS = data.billing;
+    return data;
 }
 
 // ======================================================================
@@ -652,5 +669,7 @@ window.GPROJETS_API = {
     loadProject,
     switchProject,
     flushPendingSave,
-    computeFinancialSummary
+    computeFinancialSummary,
+    getBillingStatus,
+    requestUpgrade
 };

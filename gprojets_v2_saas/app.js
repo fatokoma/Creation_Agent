@@ -27,6 +27,9 @@ const app = (function() {
         setupSessionListeners();
         renderSessionPanel(session);
         renderAll();
+        if (session.authenticated) {
+            refreshBillingStatus();
+        }
         
         // Message d'accueil du Chef de Projet
         sendAgentInitialWelcome();
@@ -88,6 +91,207 @@ const app = (function() {
             authBtn.innerText = '🔑 Connexion / Inscription';
             authBtn.onclick = () => showAuthModal('login');
             projectRow.classList.add('hidden');
+            const billingBox = document.getElementById('session-billing-box');
+            if (billingBox) billingBox.classList.add('hidden');
+        }
+    }
+
+    // --- Monétisation, quotas & demande de licence (MAÏDJOUR CONSULTING) ---
+    function isQuotaError(errOrStatus, code) {
+        if (errOrStatus && typeof errOrStatus === 'object') {
+            return errOrStatus.status === 402 || errOrStatus.status === 429 || errOrStatus.code === 'QUOTA_EXCEEDED';
+        }
+        return errOrStatus === 402 || errOrStatus === 429 || code === 'QUOTA_EXCEEDED';
+    }
+
+    async function refreshBillingStatus() {
+        if (!API || !API.isAuthenticated || !API.isAuthenticated()) return null;
+        try {
+            const billing = await API.getBillingStatus();
+            renderBillingSidebar(billing);
+            return billing;
+        } catch (err) {
+            console.warn('[Billing] Impossible de charger les quotas :', err.message);
+            return null;
+        }
+    }
+
+    function setQuotaCounter(id, used, limit) {
+        const el = document.getElementById(id);
+        if (!el) return;
+        el.innerText = `${used} / ${limit}`;
+        el.classList.toggle('quota-reached', limit > 0 && used >= limit);
+        el.classList.toggle('quota-warn', limit > 0 && used < limit && (used / limit) >= 0.8);
+    }
+
+    function renderBillingSidebar(billing) {
+        if (!billing) return;
+        const box = document.getElementById('session-billing-box');
+        if (box) box.classList.remove('hidden');
+
+        const planBadge = document.querySelector('#session-user .session-plan');
+        if (planBadge) {
+            planBadge.innerText = billing.plan;
+            planBadge.className = 'session-plan plan-' + String(billing.plan || 'FREE').toLowerCase();
+        }
+
+        const u = billing.usage || {};
+        const l = billing.limits || {};
+        setQuotaCounter('quota-projects', u.projects || 0, l.maxProjects || 1);
+        setQuotaCounter('quota-ai', u.aiImportsThisMonth || 0, l.maxAiImportsPerMonth || 2);
+        setQuotaCounter('quota-agents', u.agentMessagesToday || 0, l.maxAgentMessagesPerDay || 10);
+
+        const pendingPill = document.getElementById('sidebar-pending-billing');
+        if (pendingPill) {
+            const count = Array.isArray(billing.pendingRequests) ? billing.pendingRequests.length : 0;
+            pendingPill.classList.toggle('hidden', count === 0);
+            if (count > 0) {
+                pendingPill.innerText = `⏳ ${count} demande(s) en vérification`;
+            }
+        }
+    }
+
+    function renderBillingModalSummary(billing, quotaMessage) {
+        const box = document.getElementById('billing-current-summary');
+        const pendingBox = document.getElementById('billing-pending-list');
+        if (!box) return;
+
+        let html = '';
+        if (quotaMessage) {
+            html += `<div class="billing-quota-alert">⚠️ ${escapeHtml(quotaMessage)}</div>`;
+        }
+        if (billing) {
+            const u = billing.usage || {};
+            const l = billing.limits || {};
+            html += `
+                <div class="billing-summary-row">
+                    <span>Formule active : <strong>${escapeHtml(billing.planName || billing.plan)} (${escapeHtml(billing.plan)})</strong></span>
+                    <span>Exports : <strong>${billing.watermark ? 'Avec filigrane' : 'Sans filigrane'}</strong></span>
+                </div>
+                <div class="billing-summary-metrics">
+                    <span>📁 Projets : <strong>${u.projects || 0}/${l.maxProjects || 1}</strong></span>
+                    <span>🤖 Imports IA (${escapeHtml(u.monthKey || 'mois')}) : <strong>${u.aiImportsThisMonth || 0}/${l.maxAiImportsPerMonth || 2}</strong></span>
+                    <span>💬 Agents (aujourd'hui) : <strong>${u.agentMessagesToday || 0}/${l.maxAgentMessagesPerDay || 10}</strong></span>
+                </div>`;
+        } else {
+            html += `<div>Connectez-vous pour consulter vos quotas et soumettre une demande de licence.</div>`;
+        }
+        box.innerHTML = html;
+
+        if (pendingBox) {
+            const reqs = (billing && Array.isArray(billing.recentRequests)) ? billing.recentRequests : [];
+            if (reqs.length === 0) {
+                pendingBox.classList.add('hidden');
+                pendingBox.innerHTML = '';
+            } else {
+                pendingBox.classList.remove('hidden');
+                pendingBox.innerHTML = `
+                    <div class="billing-pending-title">Vos demandes récentes</div>
+                    ${reqs.map(r => `
+                        <div class="billing-req-item">
+                            <span><strong>${escapeHtml(r.targetPlan)}</strong> (${escapeHtml(r.billingCycle)}) — ${Number(r.amountFcfa || 0).toLocaleString()} FCFA • ${escapeHtml(r.paymentMethodLabel || r.paymentMethod)}</span>
+                            <span class="req-status req-status-${String(r.status || '').toLowerCase()}">${r.status === 'APPROVED' ? '✅ Activée' : '⏳ En vérification'}</span>
+                        </div>
+                    `).join('')}`;
+            }
+        }
+    }
+
+    async function showBillingModal(quotaMessage = '') {
+        if (!API.isAuthenticated()) {
+            showAuthModal('login');
+            return;
+        }
+        document.getElementById('billing-error').innerText = '';
+        document.getElementById('billing-success').innerText = '';
+        const orgInput = document.getElementById('billing-org');
+        if (orgInput && !orgInput.value && window.CURRENT_USER && window.CURRENT_USER.name) {
+            orgInput.value = window.CURRENT_USER.name;
+        }
+        document.getElementById('billing-modal').classList.remove('hidden');
+        selectBillingPlan(document.getElementById('billing-plan').value || 'PRO');
+        renderBillingModalSummary(window.BILLING_STATUS, quotaMessage);
+
+        const fresh = await refreshBillingStatus();
+        if (fresh) renderBillingModalSummary(fresh, quotaMessage);
+    }
+
+    function closeBillingModal() {
+        document.getElementById('billing-modal').classList.add('hidden');
+    }
+
+    function selectBillingPlan(planId) {
+        const plan = planId === 'ENTERPRISE' ? 'ENTERPRISE' : 'PRO';
+        const select = document.getElementById('billing-plan');
+        if (select) select.value = plan;
+        document.querySelectorAll('.billing-plan-card').forEach(card => {
+            card.classList.toggle('selected', card.getAttribute('data-plan') === plan);
+        });
+        updateBillingPricePreview();
+    }
+
+    function updateBillingPricePreview() {
+        const plan = document.getElementById('billing-plan').value;
+        const cycleSelect = document.getElementById('billing-cycle');
+        const method = document.getElementById('billing-payment-method').value;
+        const hint = document.getElementById('billing-payment-hint');
+
+        const monthlyOpt = cycleSelect.querySelector('option[value="MONTHLY"]');
+        if (plan === 'ENTERPRISE') {
+            cycleSelect.value = 'ANNUAL';
+            if (monthlyOpt) monthlyOpt.disabled = true;
+            cycleSelect.querySelector('option[value="ANNUAL"]').innerText = 'Annuel (1 200 000 FCFA)';
+        } else {
+            if (monthlyOpt) {
+                monthlyOpt.disabled = false;
+                monthlyOpt.innerText = 'Mensuel (25 000 FCFA)';
+            }
+            cycleSelect.querySelector('option[value="ANNUAL"]').innerText = 'Annuel (240 000 FCFA — 2 mois offerts)';
+        }
+
+        const amount = plan === 'ENTERPRISE'
+            ? '1 200 000 FCFA'
+            : (cycleSelect.value === 'MONTHLY' ? '25 000 FCFA' : '240 000 FCFA');
+
+        const methodHints = {
+            ORANGE_MONEY: `Montant : ${amount} — Effectuez le transfert Orange Money au +223 74 70 54 75 (MAÏDJOUR CONSULTING) puis renseignez la référence ci-dessous.`,
+            MOOV_MONEY: `Montant : ${amount} — Effectuez le transfert Moov Money au +223 74 70 54 75 (MAÏDJOUR CONSULTING) puis renseignez la référence ci-dessous.`,
+            BANK_TRANSFER: `Montant : ${amount} — Indiquez votre organisation ; MAÏDJOUR CONSULTING vous transmettra le RIB / bon de commande à atokomabarry@gmail.com.`,
+            PROFORMA: `Montant : ${amount} — Une facture proforma officielle MAÏDJOUR CONSULTING vous sera envoyée par e-mail sous 24h.`
+        };
+        if (hint) hint.innerText = methodHints[method] || `Montant : ${amount}`;
+    }
+
+    async function submitBillingRequest(e) {
+        e.preventDefault();
+        const errorBox = document.getElementById('billing-error');
+        const successBox = document.getElementById('billing-success');
+        const btn = document.getElementById('billing-submit-btn');
+        errorBox.innerText = '';
+        successBox.innerText = '';
+        btn.disabled = true;
+
+        try {
+            const payload = {
+                targetPlan: document.getElementById('billing-plan').value,
+                billingCycle: document.getElementById('billing-cycle').value,
+                paymentMethod: document.getElementById('billing-payment-method').value,
+                organizationName: document.getElementById('billing-org').value.trim(),
+                paymentReference: document.getElementById('billing-ref').value.trim(),
+                notes: document.getElementById('billing-notes').value.trim()
+            };
+            const res = await API.requestUpgrade(payload);
+            successBox.innerText = res.message || 'Demande enregistrée avec succès.';
+            document.getElementById('billing-ref').value = '';
+            document.getElementById('billing-notes').value = '';
+            if (res.billing) {
+                renderBillingSidebar(res.billing);
+                renderBillingModalSummary(res.billing, '');
+            }
+        } catch (err) {
+            errorBox.innerText = err.message || 'Impossible d\'enregistrer la demande.';
+        } finally {
+            btn.disabled = false;
         }
     }
 
@@ -209,7 +413,12 @@ const app = (function() {
             await API.switchProject(meta.id);
             location.reload();
         } catch (err) {
-            errorBox.innerText = err.message;
+            if (isQuotaError(err)) {
+                errorBox.innerHTML = `${escapeHtml(err.message)} <button type="button" class="btn-link-upgrade" onclick="app.closeProjectModal(); app.showBillingModal(${JSON.stringify(err.message).replace(/"/g, '&quot;')});">⭐ Passer Pro / Facture</button>`;
+                refreshBillingStatus();
+            } else {
+                errorBox.innerText = err.message;
+            }
         } finally {
             submitBtn.disabled = false;
             submitBtn.innerText = originalLabel;
@@ -247,6 +456,7 @@ const app = (function() {
         status.innerHTML = `⏳ Lecture et analyse de <strong>${escapeHtml(file.name)}</strong>…`;
         try {
             const analysis = await window.GPROJETS_IMPORTER.analyzeFile(file);
+            if (analysis && analysis.source === 'gemini') refreshBillingStatus();
             pendingImport = { analysis, file };
             const s = window.GPROJETS_IMPORTER.summarize(analysis.extraction);
             const via = analysis.source === 'gemini' ? '🤖 Gemini (serveur)' : analysis.source === 'json' ? '🧾 JSON structuré' : '🔎 Analyse locale (repli)';
@@ -268,7 +478,16 @@ const app = (function() {
                 </div>`;
         } catch (err) {
             pendingImport = null;
-            status.innerHTML = `<span class="import-error">❌ ${escapeHtml(err.message)}</span>`;
+            if (isQuotaError(err)) {
+                status.innerHTML = `
+                    <div class="billing-quota-alert">
+                        <div>⚠️ ${escapeHtml(err.message)}</div>
+                        <button class="btn btn-primary mt-10" onclick="app.showBillingModal()">⭐ Passer Pro / Demander une facture</button>
+                    </div>`;
+                refreshBillingStatus();
+            } else {
+                status.innerHTML = `<span class="import-error">❌ ${escapeHtml(err.message)}</span>`;
+            }
         }
     }
 
@@ -884,6 +1103,12 @@ const app = (function() {
                 });
 
                 const data = await apiRes.json().catch(() => ({}));
+                if (isQuotaError(apiRes.status, data.code)) {
+                    DB.logEvent("SYSTEM", `Quota IA atteint : ${data.error}`);
+                    refreshBillingStatus();
+                    showBillingModal(data.error || "Quota mensuel d'analyses IA atteint.");
+                    return;
+                }
                 if (!apiRes.ok || data.error) {
                     if (data.error === "apiKey_missing") {
                         DB.logEvent("SYSTEM", "Clé API Gemini absente côté serveur (.env). Analyse sectorielle de repli activée.");
@@ -892,6 +1117,7 @@ const app = (function() {
                     }
                     await AGENTS.analyzeTDRWithExternalAPI(text);
                 } else if (data.sector) {
+                        refreshBillingStatus();
                         sectorDetected = data.sector;
                         DB.logEvent("SYSTEM", `TDR analysé par Gemini ! Secteur détecté : ${data.sector}`);
                         
@@ -1042,7 +1268,14 @@ const app = (function() {
 
     function showReportModal(title, html) {
         document.getElementById('modal-report-title').innerText = title;
-        document.getElementById('modal-report-body').innerHTML = html;
+        const plan = (window.BILLING_STATUS && window.BILLING_STATUS.plan)
+            || (window.CURRENT_USER && String(window.CURRENT_USER.plan || 'FREE').toUpperCase())
+            || 'FREE';
+        const hasWatermark = window.BILLING_STATUS ? !!window.BILLING_STATUS.watermark : (plan === 'FREE');
+        const watermarkHtml = hasWatermark
+            ? `<div class="report-free-watermark">🔒 Export Découverte (Plan FREE) — G-Projets Mali • Passez au plan PRO ou ENTERPRISE pour des exports officiels sans filigrane — MAÏDJOUR CONSULTING (+223 74 70 54 75)</div>`
+            : '';
+        document.getElementById('modal-report-body').innerHTML = html + watermarkHtml;
         document.getElementById('report-modal').classList.remove('hidden');
     }
 
@@ -1141,7 +1374,27 @@ const app = (function() {
 
                 const steps = await chatRes.json().catch(() => ({}));
                 indicator.classList.add('hidden');
+                if (isQuotaError(chatRes.status, steps.code)) {
+                    DB.logEvent("SYSTEM", `Quota console d'agents atteint : ${steps.error}`);
+                    refreshBillingStatus();
+                    const container = document.getElementById('chat-messages-container');
+                    const bubble = document.createElement('div');
+                    bubble.className = 'chat-bubble';
+                    bubble.innerHTML = `
+                        <div class="bubble-avatar">🔒</div>
+                        <div class="bubble-content">
+                            <div class="bubble-sender sender-PM">Limite de Quota Atteinte</div>
+                            <div class="bubble-text">
+                                ${escapeHtml(steps.error || "Votre quota journalier de messages d'agents est atteint.")}
+                                <div class="mt-10"><button class="btn btn-primary" onclick="app.showBillingModal()">⭐ Passer Pro / Demander une facture</button></div>
+                            </div>
+                        </div>`;
+                    container.appendChild(bubble);
+                    container.scrollTop = container.scrollHeight;
+                    return;
+                }
                 if (chatRes.ok && Array.isArray(steps)) {
+                    refreshBillingStatus();
                     executeCoordinationSequence(steps.filter(s => AGENTS.AGENTS[s.agent]), 0);
                 } else {
                     DB.logEvent("SYSTEM", steps.error === "apiKey_missing"
@@ -1427,6 +1680,11 @@ const app = (function() {
         applyPendingImport,
         cancelPendingImport,
         editProjectBudget,
+        showBillingModal,
+        closeBillingModal,
+        selectBillingPlan,
+        updateBillingPricePreview,
+        submitBillingRequest,
         deleteCurrentProject,
         resetCurrentProject
     };
