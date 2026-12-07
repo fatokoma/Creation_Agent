@@ -28,7 +28,7 @@ const app = (function() {
         renderSessionPanel(session);
         renderAll();
         if (session.authenticated) {
-            refreshBillingStatus();
+            await refreshBillingStatus();
         }
         
         // Message d'accueil du Chef de Projet
@@ -63,12 +63,19 @@ const app = (function() {
         if (!userBox) return;
 
         if (user) {
+            const normalizedPlan = normalizePlanClient(user.plan);
             userBox.innerHTML = `<span class="session-avatar">👤</span><span class="session-name"></span><span class="session-plan"></span>`;
             userBox.querySelector('.session-name').innerText = user.name || user.email;
-            userBox.querySelector('.session-plan').innerText = (user.plan || 'free').toUpperCase();
+            const planEl = userBox.querySelector('.session-plan');
+            planEl.innerText = normalizedPlan;
+            planEl.className = 'session-plan plan-' + normalizedPlan.toLowerCase();
             authBtn.innerText = '🚪 Déconnexion';
             authBtn.onclick = logout;
             projectRow.classList.remove('hidden');
+
+            // Afficher immédiatement le bloc quotas & bouton Pro/Facture dès que l'utilisateur est connecté
+            const fallbackBilling = window.BILLING_STATUS || buildFallbackBilling(user);
+            renderBillingSidebar(fallbackBilling);
 
             select.innerHTML = '';
             const projects = window.USER_PROJECTS || [];
@@ -97,6 +104,40 @@ const app = (function() {
     }
 
     // --- Monétisation, quotas & demande de licence (MAÏDJOUR CONSULTING) ---
+    function normalizePlanClient(plan) {
+        const raw = String(plan || '').trim().toUpperCase();
+        if (raw === 'PRO') return 'PRO';
+        if (raw === 'ENTERPRISE' || raw === 'ORGANISATION' || raw === 'ORGANIZATION' || raw === 'ORG') return 'ENTERPRISE';
+        return 'FREE';
+    }
+
+    function buildFallbackBilling(user) {
+        const plan = normalizePlanClient(user && user.plan);
+        const defaults = {
+            FREE: { planName: 'Découverte', watermark: true, maxProjects: 1, maxAiImportsPerMonth: 2, maxAgentMessagesPerDay: 10 },
+            PRO: { planName: 'Consultant & PME Pro', watermark: false, maxProjects: 10, maxAiImportsPerMonth: 50, maxAgentMessagesPerDay: 200 },
+            ENTERPRISE: { planName: 'ONG / Projet / Institution', watermark: false, maxProjects: 100, maxAiImportsPerMonth: 500, maxAgentMessagesPerDay: 2000 }
+        };
+        const cfg = defaults[plan] || defaults.FREE;
+        return {
+            plan,
+            planName: cfg.planName,
+            watermark: cfg.watermark,
+            limits: {
+                maxProjects: cfg.maxProjects,
+                maxAiImportsPerMonth: cfg.maxAiImportsPerMonth,
+                maxAgentMessagesPerDay: cfg.maxAgentMessagesPerDay
+            },
+            usage: {
+                projects: Array.isArray(window.USER_PROJECTS) ? window.USER_PROJECTS.length : 0,
+                aiImportsThisMonth: 0,
+                agentMessagesToday: 0
+            },
+            pendingRequests: [],
+            recentRequests: []
+        };
+    }
+
     function isQuotaError(errOrStatus, code) {
         if (errOrStatus && typeof errOrStatus === 'object') {
             return errOrStatus.status === 402 || errOrStatus.status === 429 || errOrStatus.code === 'QUOTA_EXCEEDED';
@@ -107,12 +148,21 @@ const app = (function() {
     async function refreshBillingStatus() {
         if (!API || !API.isAuthenticated || !API.isAuthenticated()) return null;
         try {
-            const billing = await API.getBillingStatus();
+            const raw = await API.getBillingStatus();
+            const fallback = buildFallbackBilling(window.CURRENT_USER);
+            const billing = Object.assign({}, fallback, raw || {}, {
+                plan: normalizePlanClient((raw && raw.plan) || fallback.plan),
+                limits: Object.assign({}, fallback.limits, (raw && raw.limits) || {}),
+                usage: Object.assign({}, fallback.usage, (raw && raw.usage) || {})
+            });
+            window.BILLING_STATUS = billing;
             renderBillingSidebar(billing);
             return billing;
         } catch (err) {
             console.warn('[Billing] Impossible de charger les quotas :', err.message);
-            return null;
+            const fallback = window.BILLING_STATUS || buildFallbackBilling(window.CURRENT_USER);
+            renderBillingSidebar(fallback);
+            return fallback;
         }
     }
 
