@@ -17,13 +17,19 @@ const OPERATOR_CONTACT = {
 };
 
 const PAYMENT_METHODS = {
-  ORANGE_MONEY: { id: 'ORANGE_MONEY', label: 'Orange Money', hint: 'Transfert Orange Money au +223 74 70 54 75' },
-  MOOV_MONEY: { id: 'MOOV_MONEY', label: 'Moov Money', hint: 'Transfert Moov Money au +223 74 70 54 75' },
-  BANK_TRANSFER: { id: 'BANK_TRANSFER', label: 'Virement / Bon de commande', hint: 'RIB & bon de commande transmis par MAÏDJOUR CONSULTING' },
-  PROFORMA: { id: 'PROFORMA', label: 'Facture Proforma', hint: 'Émission d\'une facture proforma officielle sous 24h' }
+  ORANGE_MONEY: { id: 'ORANGE_MONEY', label: 'Orange Money', category: 'mobile', hint: 'Transfert Orange Money au +223 74 70 54 75 (MAÏDJOUR CONSULTING)' },
+  MOOV_MONEY: { id: 'MOOV_MONEY', label: 'Moov Money', category: 'mobile', hint: 'Transfert Moov Money au +223 74 70 54 75 (MAÏDJOUR CONSULTING)' },
+  PROFORMA: { id: 'PROFORMA', label: 'Facture Proforma', category: 'administrative', hint: 'Émission d\'une facture proforma officielle par MAÏDJOUR CONSULTING' },
+  PURCHASE_ORDER: { id: 'PURCHASE_ORDER', label: 'Bon de commande', category: 'administrative', hint: 'Traitement sur bon de commande administratif au nom de MAÏDJOUR CONSULTING' },
+  BANK_TRANSFER: { id: 'BANK_TRANSFER', label: 'Virement bancaire', category: 'administrative', hint: 'RIB transmis par MAÏDJOUR CONSULTING pour règlement par virement' }
 };
 
-const BILLING_CYCLES = ['MONTHLY', 'ANNUAL'];
+const BILLING_CYCLES = ['MONTHLY', 'QUARTERLY', 'ANNUAL'];
+const BILLING_CYCLE_LABELS = {
+  MONTHLY: 'Mensuel',
+  QUARTERLY: 'Trimestriel',
+  ANNUAL: 'Annuel'
+};
 
 const PLANS = {
   FREE: {
@@ -31,6 +37,7 @@ const PLANS = {
     name: 'Découverte',
     tagline: 'Gratuit — idéal pour évaluer G-Projets Mali',
     priceMonthlyFcfa: 0,
+    priceQuarterlyFcfa: 0,
     priceAnnualFcfa: 0,
     priceLabel: 'Gratuit',
     watermark: true,
@@ -51,8 +58,9 @@ const PLANS = {
     name: 'Consultant & PME Pro',
     tagline: 'Pour consultants indépendants, bureaux d\'études et PME',
     priceMonthlyFcfa: 25000,
+    priceQuarterlyFcfa: 70000,
     priceAnnualFcfa: 240000,
-    priceLabel: '25 000 FCFA/mois ou 240 000 FCFA/an',
+    priceLabel: '25 000 FCFA/mois • 70 000 FCFA/trim. • 240 000 FCFA/an',
     watermark: false,
     limits: {
       maxProjects: 10,
@@ -70,9 +78,10 @@ const PLANS = {
     id: 'ENTERPRISE',
     name: 'ONG / Projet / Institution',
     tagline: 'Pour ONG, unités de gestion de projet, ministères et bailleurs',
-    priceMonthlyFcfa: null,
+    priceMonthlyFcfa: 120000,
+    priceQuarterlyFcfa: 330000,
     priceAnnualFcfa: 1200000,
-    priceLabel: '1 200 000 FCFA/an',
+    priceLabel: '120 000 FCFA/mois • 330 000 FCFA/trim. • 1 200 000 FCFA/an',
     watermark: false,
     limits: {
       maxProjects: 100,
@@ -87,6 +96,35 @@ const PLANS = {
     ]
   }
 };
+
+function calculatePlanPrice(plan, cycle = 'ANNUAL') {
+  const planCfg = getPlanConfig(plan);
+  const c = BILLING_CYCLES.includes(String(cycle || '').toUpperCase())
+    ? String(cycle).toUpperCase()
+    : 'ANNUAL';
+  const monthly = Number(planCfg.priceMonthlyFcfa) || 0;
+  let amountFcfa = 0;
+  let standardAmountFcfa = 0;
+  if (c === 'MONTHLY') {
+    amountFcfa = monthly;
+    standardAmountFcfa = monthly;
+  } else if (c === 'QUARTERLY') {
+    amountFcfa = Number(planCfg.priceQuarterlyFcfa) || (monthly * 3);
+    standardAmountFcfa = monthly * 3;
+  } else {
+    amountFcfa = Number(planCfg.priceAnnualFcfa) || (monthly * 12);
+    standardAmountFcfa = monthly * 12;
+  }
+  const savingsFcfa = Math.max(0, standardAmountFcfa - amountFcfa);
+  return {
+    plan: planCfg.id,
+    billingCycle: c,
+    billingCycleLabel: BILLING_CYCLE_LABELS[c],
+    amountFcfa,
+    standardAmountFcfa,
+    savingsFcfa
+  };
+}
 
 function uuidv4() {
   return crypto.randomUUID ? crypto.randomUUID() : crypto.randomBytes(16).toString('hex');
@@ -277,32 +315,26 @@ function createUpgradeRequest(user, payload = {}) {
     throw new Error('Plan cible invalide. Choisissez PRO ou ENTERPRISE.');
   }
 
-  let billingCycle = String(payload.billingCycle || 'ANNUAL').trim().toUpperCase();
+  const billingCycle = String(payload.billingCycle || 'ANNUAL').trim().toUpperCase();
   if (!BILLING_CYCLES.includes(billingCycle)) {
-    throw new Error('Cycle de facturation invalide (MONTHLY ou ANNUAL).');
-  }
-  if (targetPlan === 'ENTERPRISE') {
-    billingCycle = 'ANNUAL';
+    throw new Error('Cycle de facturation invalide (MONTHLY, QUARTERLY ou ANNUAL).');
   }
 
   const paymentMethod = String(payload.paymentMethod || '').trim().toUpperCase();
   if (!PAYMENT_METHODS[paymentMethod]) {
-    throw new Error('Mode de paiement invalide (ORANGE_MONEY, MOOV_MONEY, BANK_TRANSFER ou PROFORMA).');
+    throw new Error('Mode de paiement invalide (ORANGE_MONEY, MOOV_MONEY, PROFORMA, PURCHASE_ORDER ou BANK_TRANSFER).');
   }
 
   const organizationName = String(payload.organizationName || '').trim();
+  const contactPhone = String(payload.contactPhone || '').trim();
   const paymentReference = String(payload.paymentReference || '').trim();
   const notes = String(payload.notes || '').trim();
 
   if (!organizationName) {
-    throw new Error('Le nom de votre organisation ou structure est requis.');
+    throw new Error('Le nom de votre organisation, ONG, projet ou cabinet est requis.');
   }
 
-  const planCfg = getPlanConfig(targetPlan);
-  const amountFcfa = billingCycle === 'MONTHLY' && planCfg.priceMonthlyFcfa !== null
-    ? planCfg.priceMonthlyFcfa
-    : planCfg.priceAnnualFcfa;
-
+  const pricing = calculatePlanPrice(targetPlan, billingCycle);
   const now = new Date().toISOString();
   const reqRecord = {
     id: 'req_' + uuidv4().slice(0, 12),
@@ -311,12 +343,15 @@ function createUpgradeRequest(user, payload = {}) {
     userName: user.name || user.email,
     currentPlan: normalizePlan(user.plan),
     targetPlan,
-    billingCycle,
-    amountFcfa,
+    billingCycle: pricing.billingCycle,
+    billingCycleLabel: pricing.billingCycleLabel,
+    amountFcfa: pricing.amountFcfa,
+    savingsFcfa: pricing.savingsFcfa,
     currency: 'FCFA',
     paymentMethod,
     paymentMethodLabel: PAYMENT_METHODS[paymentMethod].label,
     organizationName,
+    contactPhone,
     paymentReference,
     notes,
     status: 'PENDING_VERIFICATION',
@@ -393,9 +428,11 @@ module.exports = {
   PLANS,
   PAYMENT_METHODS,
   BILLING_CYCLES,
+  BILLING_CYCLE_LABELS,
   OPERATOR_CONTACT,
   normalizePlan,
   getPlanConfig,
+  calculatePlanPrice,
   getCurrentMonthKey,
   getCurrentDayKey,
   getUserUsage,

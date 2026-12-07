@@ -236,15 +236,55 @@ const app = (function() {
             } else {
                 pendingBox.classList.remove('hidden');
                 pendingBox.innerHTML = `
-                    <div class="billing-pending-title">Vos demandes récentes</div>
+                    <div class="billing-pending-title">Vos demandes récentes (${reqs.length})</div>
                     ${reqs.map(r => `
                         <div class="billing-req-item">
-                            <span><strong>${escapeHtml(r.targetPlan)}</strong> (${escapeHtml(r.billingCycle)}) — ${Number(r.amountFcfa || 0).toLocaleString()} FCFA • ${escapeHtml(r.paymentMethodLabel || r.paymentMethod)}</span>
-                            <span class="req-status req-status-${String(r.status || '').toLowerCase()}">${r.status === 'APPROVED' ? '✅ Activée' : '⏳ En vérification'}</span>
+                            <div class="billing-req-info">
+                                <div><strong>${escapeHtml(r.id)}</strong> — <strong>${escapeHtml(r.targetPlan)}</strong> (${escapeHtml(r.billingCycleLabel || formatCycleLabel(r.billingCycle))}) • <strong>${Number(r.amountFcfa || 0).toLocaleString()} FCFA</strong></div>
+                                <div class="billing-req-meta">${escapeHtml(r.organizationName || '—')} • ${escapeHtml(r.paymentMethodLabel || r.paymentMethod)}${r.paymentReference ? ' • Réf : ' + escapeHtml(r.paymentReference) : ''}</div>
+                            </div>
+                            <div class="billing-req-actions">
+                                <span class="req-status req-status-${String(r.status || '').toLowerCase()}">${r.status === 'APPROVED' ? '✅ Activée' : '⏳ En vérification'}</span>
+                                <button type="button" class="btn-req-view" onclick="app.viewBillingRequest('${escapeHtml(r.id)}')">📄 Récap</button>
+                            </div>
                         </div>
                     `).join('')}`;
             }
         }
+    }
+
+    let activeBillingReceipt = null;
+
+    const CLIENT_PLAN_PRICING = {
+        PRO: {
+            name: 'Consultant & PME Pro',
+            MONTHLY: { amount: 25000, standard: 25000 },
+            QUARTERLY: { amount: 70000, standard: 75000 },
+            ANNUAL: { amount: 240000, standard: 300000 }
+        },
+        ENTERPRISE: {
+            name: 'ONG / Projet / Institution',
+            MONTHLY: { amount: 120000, standard: 120000 },
+            QUARTERLY: { amount: 330000, standard: 360000 },
+            ANNUAL: { amount: 1200000, standard: 1440000 }
+        }
+    };
+
+    function formatCycleLabel(cycle) {
+        return ({ MONTHLY: 'Mensuel', QUARTERLY: 'Trimestriel', ANNUAL: 'Annuel' })[String(cycle || '').toUpperCase()] || cycle || 'Annuel';
+    }
+
+    function getClientPricing(plan, cycle) {
+        const p = CLIENT_PLAN_PRICING[plan] || CLIENT_PLAN_PRICING.PRO;
+        const c = ['MONTHLY', 'QUARTERLY', 'ANNUAL'].includes(cycle) ? cycle : 'ANNUAL';
+        const row = p[c];
+        return {
+            planName: p.name,
+            cycle: c,
+            cycleLabel: formatCycleLabel(c),
+            amountFcfa: row.amount,
+            savingsFcfa: Math.max(0, row.standard - row.amount)
+        };
     }
 
     async function showBillingModal(quotaMessage = '') {
@@ -254,10 +294,9 @@ const app = (function() {
         }
         document.getElementById('billing-error').innerText = '';
         document.getElementById('billing-success').innerText = '';
-        const orgInput = document.getElementById('billing-org');
-        if (orgInput && !orgInput.value && window.CURRENT_USER && window.CURRENT_USER.name) {
-            orgInput.value = window.CURRENT_USER.name;
-        }
+        const receiptBox = document.getElementById('billing-receipt-box');
+        if (receiptBox && !activeBillingReceipt) receiptBox.classList.add('hidden');
+
         document.getElementById('billing-modal').classList.remove('hidden');
         selectBillingPlan(document.getElementById('billing-plan').value || 'PRO');
         renderBillingModalSummary(window.BILLING_STATUS, quotaMessage);
@@ -284,32 +323,217 @@ const app = (function() {
         const plan = document.getElementById('billing-plan').value;
         const cycleSelect = document.getElementById('billing-cycle');
         const method = document.getElementById('billing-payment-method').value;
-        const hint = document.getElementById('billing-payment-hint');
+        const amountBox = document.getElementById('billing-amount-box');
+        const instrBox = document.getElementById('billing-instructions-box');
+        const refGroup = document.getElementById('billing-ref-group');
+        const refLabel = document.getElementById('billing-ref-label');
+        const refInput = document.getElementById('billing-ref');
+        const submitBtn = document.getElementById('billing-submit-btn');
 
-        const monthlyOpt = cycleSelect.querySelector('option[value="MONTHLY"]');
-        if (plan === 'ENTERPRISE') {
-            cycleSelect.value = 'ANNUAL';
-            if (monthlyOpt) monthlyOpt.disabled = true;
-            cycleSelect.querySelector('option[value="ANNUAL"]').innerText = 'Annuel (1 200 000 FCFA)';
-        } else {
-            if (monthlyOpt) {
-                monthlyOpt.disabled = false;
-                monthlyOpt.innerText = 'Mensuel (25 000 FCFA)';
-            }
-            cycleSelect.querySelector('option[value="ANNUAL"]').innerText = 'Annuel (240 000 FCFA — 2 mois offerts)';
+        // Mettre à jour les libellés des 3 cycles pour le plan choisi
+        ['MONTHLY', 'QUARTERLY', 'ANNUAL'].forEach(c => {
+            const opt = cycleSelect.querySelector(`option[value="${c}"]`);
+            if (!opt) return;
+            const info = getClientPricing(plan, c);
+            const saveTxt = info.savingsFcfa > 0 ? ` — économisez ${info.savingsFcfa.toLocaleString()} FCFA` : '';
+            opt.disabled = false;
+            opt.innerText = `${info.cycleLabel} (${info.amountFcfa.toLocaleString()} FCFA${saveTxt})`;
+        });
+
+        const pricing = getClientPricing(plan, cycleSelect.value);
+        const amountStr = `${pricing.amountFcfa.toLocaleString()} FCFA`;
+
+        if (amountBox) {
+            amountBox.innerHTML = `
+                <div class="billing-amount-main">
+                    <span class="billing-amount-label">Plan <strong>${escapeHtml(plan)}</strong> (${escapeHtml(pricing.planName)}) • Cycle <strong>${escapeHtml(pricing.cycleLabel)}</strong></span>
+                    <span class="billing-amount-value">${escapeHtml(amountStr)}</span>
+                </div>
+                ${pricing.savingsFcfa > 0 ? `<div class="billing-savings-badge">🎉 Économie de ${pricing.savingsFcfa.toLocaleString()} FCFA par rapport au tarif mensuel</div>` : ''}
+            `;
         }
 
-        const amount = plan === 'ENTERPRISE'
-            ? '1 200 000 FCFA'
-            : (cycleSelect.value === 'MONTHLY' ? '25 000 FCFA' : '240 000 FCFA');
+        const isMobile = method === 'ORANGE_MONEY' || method === 'MOOV_MONEY';
+        const methodName = method === 'ORANGE_MONEY' ? 'Orange Money'
+            : method === 'MOOV_MONEY' ? 'Moov Money'
+            : method === 'PROFORMA' ? 'Facture Proforma'
+            : method === 'PURCHASE_ORDER' ? 'Bon de commande'
+            : 'Virement bancaire';
 
-        const methodHints = {
-            ORANGE_MONEY: `Montant : ${amount} — Effectuez le transfert Orange Money au +223 74 70 54 75 (MAÏDJOUR CONSULTING) puis renseignez la référence ci-dessous.`,
-            MOOV_MONEY: `Montant : ${amount} — Effectuez le transfert Moov Money au +223 74 70 54 75 (MAÏDJOUR CONSULTING) puis renseignez la référence ci-dessous.`,
-            BANK_TRANSFER: `Montant : ${amount} — Indiquez votre organisation ; MAÏDJOUR CONSULTING vous transmettra le RIB / bon de commande à atokomabarry@gmail.com.`,
-            PROFORMA: `Montant : ${amount} — Une facture proforma officielle MAÏDJOUR CONSULTING vous sera envoyée par e-mail sous 24h.`
-        };
-        if (hint) hint.innerText = methodHints[method] || `Montant : ${amount}`;
+        if (instrBox) {
+            if (isMobile) {
+                instrBox.className = 'billing-instructions-box instr-mobile';
+                instrBox.innerHTML = `
+                    <div class="instr-title">📱 Instructions de transfert ${escapeHtml(methodName)}</div>
+                    <p>Transférez exactement <strong>${escapeHtml(amountStr)}</strong> au numéro <strong>+223 74 70 54 75</strong> (bénéficiaire : <strong>MAÏDJOUR CONSULTING</strong>, Bamako, Mali), puis saisissez ci-dessous la <strong>référence de transaction</strong> reçue par SMS.</p>
+                `;
+            } else {
+                instrBox.className = 'billing-instructions-box instr-admin';
+                instrBox.innerHTML = `
+                    <div class="instr-title">📄 Procédure administrative — ${escapeHtml(methodName)}</div>
+                    <p>Aucun transfert mobile n'est requis immédiatement. Votre demande de <strong>${escapeHtml(methodName.toLowerCase())}</strong> au nom de <strong>MAÏDJOUR CONSULTING</strong> (montant : <strong>${escapeHtml(amountStr)}</strong>) sera enregistrée pour émission du document officiel (proforma / RIB / bon de commande) et règlement administratif.</p>
+                `;
+            }
+        }
+
+        if (refGroup && refLabel && refInput) {
+            refGroup.classList.toggle('ref-highlight', isMobile);
+            if (isMobile) {
+                refLabel.innerText = `Référence de transaction ${methodName} (recommandée pour activation rapide)`;
+                refInput.placeholder = `Ex : ID SMS ${methodName} (ex. MP260512.1430.A12345)`;
+            } else {
+                refLabel.innerText = 'Référence interne / N° bon de commande (optionnel)';
+                refInput.placeholder = 'Optionnel — ex : BC-2026-042 ou laisser vide';
+            }
+            refInput.required = false;
+        }
+
+        if (submitBtn) {
+            submitBtn.innerText = isMobile
+                ? `Envoyer ma confirmation ${methodName} (${amountStr})`
+                : `Enregistrer ma demande de ${methodName} (${amountStr})`;
+        }
+    }
+
+    function renderBillingReceipt(req) {
+        const box = document.getElementById('billing-receipt-box');
+        if (!box || !req) return;
+        activeBillingReceipt = req;
+        const cycleLabel = req.billingCycleLabel || formatCycleLabel(req.billingCycle);
+        const dateStr = req.created_at ? new Date(req.created_at).toLocaleString('fr-FR') : new Date().toLocaleString('fr-FR');
+        const statusLabel = req.status === 'APPROVED' ? '✅ APPROVED (Activée)' : '⏳ PENDING_VERIFICATION (En attente de vérification)';
+
+        box.classList.remove('hidden');
+        box.innerHTML = `
+            <div class="receipt-header">
+                <strong>🧾 Récapitulatif de demande enregistrée</strong>
+                <span class="req-status req-status-${String(req.status || '').toLowerCase()}">${statusLabel}</span>
+            </div>
+            <div class="receipt-grid">
+                <div><span>Référence demande :</span> <strong>${escapeHtml(req.id)}</strong></div>
+                <div><span>Date :</span> <strong>${escapeHtml(dateStr)}</strong></div>
+                <div><span>Organisation / Structure :</span> <strong>${escapeHtml(req.organizationName || '—')}</strong></div>
+                <div><span>Contact Tél / WhatsApp :</span> <strong>${escapeHtml(req.contactPhone || '—')}</strong></div>
+                <div><span>Plan & Cycle :</span> <strong>${escapeHtml(req.targetPlan)} — ${escapeHtml(cycleLabel)}</strong></div>
+                <div><span>Montant :</span> <strong class="text-primary">${Number(req.amountFcfa || 0).toLocaleString()} FCFA</strong>${req.savingsFcfa ? ` <small>(économie ${Number(req.savingsFcfa).toLocaleString()} FCFA)</small>` : ''}</div>
+                <div><span>Mode de règlement :</span> <strong>${escapeHtml(req.paymentMethodLabel || req.paymentMethod)}</strong></div>
+                <div><span>Réf. paiement / BC :</span> <strong>${escapeHtml(req.paymentReference || 'Non renseignée (règlement administratif)')}</strong></div>
+            </div>
+            <div class="receipt-operator">Opérateur : <strong>MAÏDJOUR CONSULTING</strong> — Bamako, Mali • 📞 +223 74 70 54 75 • ✉️ atokomabarry@gmail.com</div>
+            <div class="receipt-actions">
+                <button type="button" class="btn btn-secondary" id="btn-copy-receipt" onclick="app.copyBillingReceipt()">📋 Copier le récapitulatif</button>
+                <button type="button" class="btn btn-primary" onclick="app.printBillingReceipt()">🖨️ Imprimer / Proforma PDF</button>
+            </div>
+        `;
+    }
+
+    function viewBillingRequest(reqId) {
+        const reqs = (window.BILLING_STATUS && window.BILLING_STATUS.recentRequests) || [];
+        const found = reqs.find(r => r.id === reqId);
+        if (found) {
+            renderBillingReceipt(found);
+            const box = document.getElementById('billing-receipt-box');
+            if (box) box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+    }
+
+    function buildReceiptPlainText(req) {
+        const cycleLabel = req.billingCycleLabel || formatCycleLabel(req.billingCycle);
+        const dateStr = req.created_at ? new Date(req.created_at).toLocaleString('fr-FR') : new Date().toLocaleString('fr-FR');
+        return [
+            '=== DEMANDE DE LICENCE / PROFORMA — G-PROJETS MALI ===',
+            `Référence demande : ${req.id}`,
+            `Date : ${dateStr}`,
+            `Statut : ${req.status}`,
+            `Compte utilisateur : ${req.userEmail || (window.CURRENT_USER && window.CURRENT_USER.email) || '—'}`,
+            `Organisation / Structure : ${req.organizationName || '—'}`,
+            `Téléphone / WhatsApp : ${req.contactPhone || '—'}`,
+            `Plan : ${req.targetPlan} (${cycleLabel})`,
+            `Montant : ${Number(req.amountFcfa || 0).toLocaleString()} FCFA`,
+            `Mode de règlement : ${req.paymentMethodLabel || req.paymentMethod}`,
+            `Référence paiement / BC : ${req.paymentReference || 'Optionnel / À émettre'}`,
+            req.notes ? `Précisions : ${req.notes}` : null,
+            '---',
+            'Opérateur : MAÏDJOUR CONSULTING (Bamako, Mali)',
+            'Contact : +223 74 70 54 75 | atokomabarry@gmail.com | https://www.gprojets.org'
+        ].filter(Boolean).join('\n');
+    }
+
+    async function copyBillingReceipt() {
+        if (!activeBillingReceipt) return;
+        const text = buildReceiptPlainText(activeBillingReceipt);
+        const btn = document.getElementById('btn-copy-receipt');
+        try {
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                await navigator.clipboard.writeText(text);
+            } else {
+                const ta = document.createElement('textarea');
+                ta.value = text;
+                document.body.appendChild(ta);
+                ta.select();
+                document.execCommand('copy');
+                ta.remove();
+            }
+            if (btn) {
+                const prev = btn.innerText;
+                btn.innerText = '✅ Récapitulatif copié !';
+                setTimeout(() => { btn.innerText = prev; }, 2200);
+            }
+        } catch (err) {
+            alert('Copie impossible : ' + err.message);
+        }
+    }
+
+    function printBillingReceipt() {
+        if (!activeBillingReceipt) return;
+        const r = activeBillingReceipt;
+        const cycleLabel = r.billingCycleLabel || formatCycleLabel(r.billingCycle);
+        const dateStr = r.created_at ? new Date(r.created_at).toLocaleDateString('fr-FR', { year: 'numeric', month: 'long', day: 'numeric' }) : new Date().toLocaleDateString('fr-FR');
+        const isMobile = r.paymentMethod === 'ORANGE_MONEY' || r.paymentMethod === 'MOOV_MONEY';
+        const html = `
+            <div class="report-header">
+                <h2>MAÏDJOUR CONSULTING — G-PROJETS MALI</h2>
+                <h3>RÉCAPITULATIF DE DEMANDE DE LICENCE / PRÉ-PROFORMA</h3>
+                <hr style="border: 2px solid #006eb6;"/>
+                <p class="report-meta">Référence : <strong>${escapeHtml(r.id)}</strong> | Date : ${escapeHtml(dateStr)} | Statut : <strong>${escapeHtml(r.status)}</strong></p>
+            </div>
+            <div class="report-section">
+                <h5>1. Identification du Client / Bénéficiaire</h5>
+                <table class="report-table">
+                    <tr><td><strong>Organisation / Structure</strong></td><td>${escapeHtml(r.organizationName || '—')}</td></tr>
+                    <tr><td><strong>Compte utilisateur</strong></td><td>${escapeHtml(r.userName || '—')} (${escapeHtml(r.userEmail || '—')})</td></tr>
+                    <tr><td><strong>Téléphone / WhatsApp</strong></td><td>${escapeHtml(r.contactPhone || '—')}</td></tr>
+                    ${r.notes ? `<tr><td><strong>Précisions / Facturation</strong></td><td>${escapeHtml(r.notes)}</td></tr>` : ''}
+                </table>
+            </div>
+            <div class="report-section">
+                <h5>2. Détail de la Licence Demandée</h5>
+                <table class="report-table">
+                    <thead><tr><th>Désignation</th><th>Cycle</th><th>Mode de règlement</th><th>Montant TTC</th></tr></thead>
+                    <tbody>
+                        <tr>
+                            <td>Licence G-Projets Mali — Plan <strong>${escapeHtml(r.targetPlan)}</strong></td>
+                            <td>${escapeHtml(cycleLabel)}</td>
+                            <td>${escapeHtml(r.paymentMethodLabel || r.paymentMethod)}</td>
+                            <td><strong>${Number(r.amountFcfa || 0).toLocaleString()} FCFA</strong></td>
+                        </tr>
+                    </tbody>
+                </table>
+                ${r.paymentReference ? `<p style="margin-top: 10px;"><strong>Référence de paiement / Bon de commande :</strong> ${escapeHtml(r.paymentReference)}</p>` : ''}
+            </div>
+            <div class="report-section">
+                <h5>3. Coordonnées de l'Opérateur & Règlement</h5>
+                <p><strong>MAÏDJOUR CONSULTING</strong> — Bamako, Mali<br/>
+                Téléphone / WhatsApp : <strong>+223 74 70 54 75</strong> | E-mail : <strong>atokomabarry@gmail.com</strong> | Web : <strong>https://www.gprojets.org</strong></p>
+                <p>${isMobile
+                    ? `Règlement par ${escapeHtml(r.paymentMethodLabel || r.paymentMethod)} au +223 74 70 54 75 (MAÏDJOUR CONSULTING). Activation du compte dès vérification de la transaction.`
+                    : `Ce récapitulatif sert de base pour l'émission de votre facture proforma officielle / traitement de votre bon de commande ou virement bancaire par MAÏDJOUR CONSULTING.`}</p>
+            </div>
+        `;
+        closeBillingModal();
+        document.getElementById('modal-report-title').innerText = `Récapitulatif Proforma — ${r.id}`;
+        document.getElementById('modal-report-body').innerHTML = html;
+        document.getElementById('report-modal').classList.remove('hidden');
     }
 
     async function submitBillingRequest(e) {
@@ -327,6 +551,7 @@ const app = (function() {
                 billingCycle: document.getElementById('billing-cycle').value,
                 paymentMethod: document.getElementById('billing-payment-method').value,
                 organizationName: document.getElementById('billing-org').value.trim(),
+                contactPhone: document.getElementById('billing-phone').value.trim(),
                 paymentReference: document.getElementById('billing-ref').value.trim(),
                 notes: document.getElementById('billing-notes').value.trim()
             };
@@ -334,6 +559,9 @@ const app = (function() {
             successBox.innerText = res.message || 'Demande enregistrée avec succès.';
             document.getElementById('billing-ref').value = '';
             document.getElementById('billing-notes').value = '';
+            if (res.request) {
+                renderBillingReceipt(res.request);
+            }
             if (res.billing) {
                 renderBillingSidebar(res.billing);
                 renderBillingModalSummary(res.billing, '');
@@ -1735,6 +1963,9 @@ const app = (function() {
         selectBillingPlan,
         updateBillingPricePreview,
         submitBillingRequest,
+        viewBillingRequest,
+        copyBillingReceipt,
+        printBillingReceipt,
         deleteCurrentProject,
         resetCurrentProject
     };

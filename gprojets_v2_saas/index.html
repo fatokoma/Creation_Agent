@@ -834,7 +834,7 @@ ind_4, 42, Zone Est Coop, 2026-07-21"></textarea>
     <div id="billing-modal" class="modal-overlay hidden">
         <div class="modal-content form-modal billing-modal">
             <div class="modal-header">
-                <h4 class="modal-title">⭐ Passer Pro / Demande de Licence & Facture</h4>
+                <h4 class="modal-title">⭐ Passer Pro / Demande de Licence & Facture Proforma</h4>
                 <button class="modal-close" onclick="app.closeBillingModal()">×</button>
             </div>
             <div class="modal-body">
@@ -849,7 +849,7 @@ ind_4, 42, Zone Est Coop, 2026-07-21"></textarea>
                             <span class="plan-badge">Recommandé</span>
                         </div>
                         <div class="plan-card-title">Consultant & PME Pro</div>
-                        <div class="plan-card-price">25 000 FCFA / mois<br><small>ou 240 000 FCFA / an</small></div>
+                        <div class="plan-card-price">25 000 FCFA / mois<br><small>70 000 / trim. • 240 000 / an</small></div>
                         <ul class="plan-card-list">
                             <li>10 projets maximum</li>
                             <li>50 analyses / imports IA / mois</li>
@@ -860,15 +860,15 @@ ind_4, 42, Zone Est Coop, 2026-07-21"></textarea>
                     <div class="billing-plan-card" data-plan="ENTERPRISE" onclick="app.selectBillingPlan('ENTERPRISE')">
                         <div class="plan-card-head">
                             <strong>ENTERPRISE</strong>
-                            <span class="plan-badge plan-badge-org">Institution</span>
+                            <span class="plan-badge plan-badge-org">ONG / Institution</span>
                         </div>
                         <div class="plan-card-title">ONG / Projet / Institution</div>
-                        <div class="plan-card-price">1 200 000 FCFA / an<br><small>Facturation annuelle</small></div>
+                        <div class="plan-card-price">1 200 000 FCFA / an<br><small>120 000 / mois • 330 000 / trim.</small></div>
                         <ul class="plan-card-list">
                             <li>100 projets maximum</li>
                             <li>500 analyses / imports IA / mois</li>
                             <li>2 000 messages d'agents / jour</li>
-                            <li>Exports sans filigrane & Facture proforma</li>
+                            <li>Exports sans filigrane & Facturation institutionnelle</li>
                         </ul>
                     </div>
                 </div>
@@ -877,7 +877,7 @@ ind_4, 42, Zone Est Coop, 2026-07-21"></textarea>
                     <div class="form-row">
                         <div class="form-group">
                             <label class="form-label" for="billing-plan">Plan souhaité</label>
-                            <select id="billing-plan" class="form-select" onchange="app.updateBillingPricePreview()">
+                            <select id="billing-plan" class="form-select" onchange="app.selectBillingPlan(this.value)">
                                 <option value="PRO">PRO — Consultant & PME Pro</option>
                                 <option value="ENTERPRISE">ENTERPRISE — ONG / Projet / Institution</option>
                             </select>
@@ -885,53 +885,64 @@ ind_4, 42, Zone Est Coop, 2026-07-21"></textarea>
                         <div class="form-group">
                             <label class="form-label" for="billing-cycle">Cycle de facturation</label>
                             <select id="billing-cycle" class="form-select" onchange="app.updateBillingPricePreview()">
-                                <option value="MONTHLY">Mensuel (25 000 FCFA)</option>
-                                <option value="ANNUAL" selected>Annuel (240 000 FCFA)</option>
+                                <option value="MONTHLY">Mensuel</option>
+                                <option value="QUARTERLY">Trimestriel</option>
+                                <option value="ANNUAL" selected>Annuel</option>
                             </select>
                         </div>
                     </div>
 
+                    <div class="billing-amount-box" id="billing-amount-box"></div>
+
                     <div class="form-group">
-                        <label class="form-label" for="billing-payment-method">Mode de paiement (Mali)</label>
+                        <label class="form-label" for="billing-payment-method">Mode de règlement (Mali)</label>
                         <select id="billing-payment-method" class="form-select" onchange="app.updateBillingPricePreview()">
                             <option value="ORANGE_MONEY">🟠 Orange Money</option>
                             <option value="MOOV_MONEY">🔵 Moov Money</option>
-                            <option value="BANK_TRANSFER">🏦 Virement bancaire / Bon de commande</option>
-                            <option value="PROFORMA">📄 Demande de Facture Proforma</option>
+                            <option value="PROFORMA">📄 Facture Proforma</option>
+                            <option value="PURCHASE_ORDER">📑 Bon de commande</option>
+                            <option value="BANK_TRANSFER">🏦 Virement bancaire</option>
                         </select>
-                        <p class="import-hint" id="billing-payment-hint">Montant estimé : 240 000 FCFA — Transfert Orange Money au +223 74 70 54 75.</p>
                     </div>
+
+                    <div class="billing-instructions-box" id="billing-instructions-box"></div>
 
                     <div class="form-row">
                         <div class="form-group">
                             <label class="form-label" for="billing-org">Organisation / Structure *</label>
-                            <input type="text" id="billing-org" class="form-input" required placeholder="Ex: Cabinet, ONG, Unité de Projet…">
+                            <input type="text" id="billing-org" class="form-input" required placeholder="Ex : ONG / Projet / Cabinet / Structure">
                         </div>
                         <div class="form-group">
-                            <label class="form-label" for="billing-ref">Référence de paiement / N° transaction</label>
-                            <input type="text" id="billing-ref" class="form-input" placeholder="Ex: OM-2026-XXXX (optionnel pour Proforma)">
+                            <label class="form-label" for="billing-phone">Téléphone / WhatsApp de contact *</label>
+                            <input type="tel" id="billing-phone" class="form-input" required placeholder="Ex : +223 7X XX XX XX">
                         </div>
                     </div>
 
+                    <div class="form-group" id="billing-ref-group">
+                        <label class="form-label" for="billing-ref" id="billing-ref-label">Référence de transaction / paiement</label>
+                        <input type="text" id="billing-ref" class="form-input" placeholder="Ex : ID de transaction SMS Orange / Moov Money">
+                    </div>
+
                     <div class="form-group">
-                        <label class="form-label" for="billing-notes">Précisions (adresse de facturation, NIF, contact…)</label>
-                        <textarea id="billing-notes" class="form-textarea" rows="2" placeholder="Optionnel : nom du responsable, téléphone WhatsApp, NIF pour facture proforma…"></textarea>
+                        <label class="form-label" for="billing-notes">Précisions (adresse de facturation, NIF, nom du responsable…)</label>
+                        <textarea id="billing-notes" class="form-textarea" rows="2" placeholder="Optionnel : adresse postale, NIF, nom du point focal administratif ou financier…"></textarea>
                     </div>
 
                     <div class="billing-contact-box">
                         <div class="billing-contact-title">🏢 Opérateur & Facturation — MAÏDJOUR CONSULTING (Bamako, Mali)</div>
                         <div class="billing-contact-lines">
-                            <span>📞 Orange Money / Moov Money / WhatsApp : <strong>+223 74 70 54 75</strong></span>
+                            <span>📞 Téléphone / WhatsApp : <strong>+223 74 70 54 75</strong></span>
                             <span>✉️ E-mail & Facturation : <strong>atokomabarry@gmail.com</strong></span>
-                            <span>🌐 Plateforme : <strong>https://www.gprojets.org</strong></span>
+                            <span>📍 Siège : <strong>Bamako, Mali</strong> • 🌐 <strong>https://www.gprojets.org</strong></span>
                         </div>
                     </div>
 
                     <div class="auth-error" id="billing-error"></div>
                     <div class="billing-success" id="billing-success"></div>
-                    <button type="submit" class="btn btn-primary w-100 mt-15" id="billing-submit-btn">Envoyer la demande d'activation / Facture</button>
+                    <button type="submit" class="btn btn-primary w-100 mt-15" id="billing-submit-btn">Enregistrer la demande de licence / proforma</button>
                 </form>
 
+                <div id="billing-receipt-box" class="billing-receipt-box hidden"></div>
                 <div id="billing-pending-list" class="billing-pending-list hidden"></div>
             </div>
         </div>
