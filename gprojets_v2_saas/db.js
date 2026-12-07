@@ -98,6 +98,76 @@ function emptyState() {
     };
 }
 
+const MEAL_LEVELS_CLIENT = ['ODD / Impact', 'Effet', 'Produit', 'Activité'];
+const MEAL_STATUSES_CLIENT = ['En bonne voie', 'À risque', 'En retard', 'Atteint'];
+const MEAL_FREQUENCIES_CLIENT = ['Mensuelle', 'Trimestrielle', 'Semestrielle', 'Annuelle', 'Ponctuelle'];
+
+function computeMealTaux(currentValue, target) {
+    const tgt = Number(target) || 0;
+    const cur = Number(currentValue) || 0;
+    if (tgt <= 0) return 0;
+    const pct = (cur / tgt) * 100;
+    return isFinite(pct) && pct >= 0 ? Number(pct.toFixed(1)) : 0;
+}
+
+function inferMealStatusClient(tauxAtteinte, explicitStatus) {
+    if (explicitStatus && MEAL_STATUSES_CLIENT.includes(explicitStatus)) return explicitStatus;
+    if (tauxAtteinte >= 100) return 'Atteint';
+    if (tauxAtteinte >= 60) return 'En bonne voie';
+    if (tauxAtteinte >= 30) return 'À risque';
+    return 'En retard';
+}
+
+function normalizeMealIndicator(raw, index = 0) {
+    const src = raw && typeof raw === 'object' ? raw : {};
+    const titre = String(src.titre !== undefined ? src.titre : (src.name || '')).trim() || 'Indicateur sans titre';
+    const unite = String(src.unite !== undefined ? src.unite : (src.unit || '')).trim();
+    const baseline = Number(src.baseline) || 0;
+    const target = Number(src.target) || 0;
+    const hasCur = src.currentValue !== undefined || src.current !== undefined;
+    const currentValue = hasCur ? (Number(src.currentValue !== undefined ? src.currentValue : src.current) || 0) : baseline;
+    const tauxAtteinte = computeMealTaux(currentValue, target);
+    const niveau = MEAL_LEVELS_CLIENT.includes(src.niveau)
+        ? src.niveau
+        : (/odd|impact/i.test(String(src.sdg || '')) && !src.outputId ? 'ODD / Impact' : 'Produit');
+    const frequence = MEAL_FREQUENCIES_CLIENT.includes(src.frequence) ? src.frequence : 'Trimestrielle';
+    const statut = inferMealStatusClient(tauxAtteinte, MEAL_STATUSES_CLIENT.includes(src.statut) ? src.statut : null);
+    const historique = Array.isArray(src.historique)
+        ? src.historique.filter(r => r && typeof r === 'object').map(r => ({
+            id: r.id || ('rel_' + Date.now()),
+            date: r.date || new Date().toISOString().split('T')[0],
+            valeur: Number(r.valeur !== undefined ? r.valeur : r.value) || 0,
+            commentaire: String(r.commentaire !== undefined ? r.commentaire : (r.comment || '')).trim(),
+            auteur: String(r.auteur || r.author || 'Suivi-Evaluation').trim()
+        })).sort((a, b) => String(b.date).localeCompare(String(a.date)))
+        : [];
+    const lastUpdated = src.lastUpdated || (historique[0] ? historique[0].date : new Date().toISOString().split('T')[0]);
+    return {
+        id: src.id || ('ind_' + Date.now() + '_' + index),
+        code: String(src.code || `Ind ${index + 1}.1`).trim(),
+        titre,
+        name: titre,
+        niveau,
+        unite,
+        unit: unite,
+        baseline,
+        target,
+        currentValue,
+        current: currentValue,
+        tauxAtteinte,
+        statut,
+        frequence,
+        sourceVerification: String(src.sourceVerification || '').trim(),
+        responsable: String(src.responsable || '').trim(),
+        leconsApprises: String(src.leconsApprises || '').trim(),
+        historique,
+        sdg: String(src.sdg || 'Non spécifié').trim(),
+        outputId: String(src.outputId || 'Produit 1').trim(),
+        category: String(src.category || 'Général').trim(),
+        lastUpdated
+    };
+}
+
 // Garantit que toutes les collections attendues par l'UI existent et que les montants sont numériques
 function normalizeState(data) {
     const base = emptyState();
@@ -118,12 +188,7 @@ function normalizeState(data) {
         if (!f) return;
         f.amount = Number(f.amount) || 0;
     });
-    s.indicators.forEach(i => {
-        if (!i) return;
-        i.baseline = Number(i.baseline) || 0;
-        i.target = Number(i.target) || 0;
-        i.current = Number(i.current) || 0;
-    });
+    s.indicators = s.indicators.filter(Boolean).map((ind, idx) => normalizeMealIndicator(ind, idx));
     return s;
 }
 
@@ -296,6 +361,119 @@ async function requestUpgrade(payload) {
     });
     if (data && data.billing) window.BILLING_STATUS = data.billing;
     return data;
+}
+
+// --- API REST Indicateurs MEAL (avec repli local en mode démo hors-ligne) ---
+async function createMealIndicator(payload) {
+    if (isAuthenticated() && window.CURRENT_PROJECT_ID) {
+        await flushPendingSave();
+        setSyncStatus('saving');
+        const res = await apiFetch('/api/projects/' + encodeURIComponent(window.CURRENT_PROJECT_ID) + '/indicators', {
+            method: 'POST',
+            body: JSON.stringify(payload)
+        });
+        const state = getDbState();
+        state.indicators = (res.indicators || []).map((ind, idx) => normalizeMealIndicator(ind, idx));
+        window.STATE_CACHE = state;
+        setSyncStatus('saved');
+        return res.indicator;
+    }
+    const state = getDbState();
+    const ind = normalizeMealIndicator({
+        ...payload,
+        id: 'ind_' + Date.now(),
+        code: payload.code || `Ind ${state.indicators.length + 1}.1`,
+        lastUpdated: new Date().toISOString().split('T')[0]
+    }, state.indicators.length);
+    state.indicators.push(ind);
+    saveDbState(state);
+    logEvent('Suivi-Evaluation', `Indicateur MEAL créé : ${ind.code} — ${ind.titre}`);
+    return ind;
+}
+
+async function updateMealIndicator(indicatorId, payload) {
+    if (isAuthenticated() && window.CURRENT_PROJECT_ID) {
+        await flushPendingSave();
+        setSyncStatus('saving');
+        const res = await apiFetch(
+            '/api/projects/' + encodeURIComponent(window.CURRENT_PROJECT_ID) + '/indicators/' + encodeURIComponent(indicatorId),
+            { method: 'PUT', body: JSON.stringify(payload) }
+        );
+        const state = getDbState();
+        state.indicators = (res.indicators || []).map((ind, idx) => normalizeMealIndicator(ind, idx));
+        window.STATE_CACHE = state;
+        setSyncStatus('saved');
+        return res.indicator;
+    }
+    const state = getDbState();
+    const idx = state.indicators.findIndex(i => i.id === indicatorId);
+    if (idx === -1) throw new Error('Indicateur introuvable');
+    const merged = Object.assign({}, state.indicators[idx], payload);
+    if (payload.statut === 'AUTO') delete merged.statut;
+    state.indicators[idx] = normalizeMealIndicator(merged, idx);
+    saveDbState(state);
+    logEvent('Suivi-Evaluation', `Indicateur MEAL mis à jour : ${state.indicators[idx].code}`);
+    return state.indicators[idx];
+}
+
+async function addMealReading(indicatorId, payload) {
+    if (isAuthenticated() && window.CURRENT_PROJECT_ID) {
+        await flushPendingSave();
+        setSyncStatus('saving');
+        const res = await apiFetch(
+            '/api/projects/' + encodeURIComponent(window.CURRENT_PROJECT_ID) + '/indicators/' + encodeURIComponent(indicatorId) + '/readings',
+            { method: 'POST', body: JSON.stringify(payload) }
+        );
+        const state = getDbState();
+        state.indicators = (res.indicators || []).map((ind, idx) => normalizeMealIndicator(ind, idx));
+        window.STATE_CACHE = state;
+        setSyncStatus('saved');
+        return res.indicator;
+    }
+    const state = getDbState();
+    const idx = state.indicators.findIndex(i => i.id === indicatorId);
+    if (idx === -1) throw new Error('Indicateur introuvable');
+    const ind = normalizeMealIndicator(state.indicators[idx], idx);
+    const val = Number(payload.valeur !== undefined ? payload.valeur : payload.value) || 0;
+    const date = payload.date || new Date().toISOString().split('T')[0];
+    ind.historique.unshift({
+        id: 'rel_' + Date.now(),
+        date,
+        valeur: val,
+        commentaire: String(payload.commentaire || '').trim(),
+        auteur: 'Suivi-Evaluation'
+    });
+    ind.currentValue = val;
+    ind.current = val;
+    ind.lastUpdated = date;
+    if (payload.leconsApprises !== undefined) ind.leconsApprises = String(payload.leconsApprises).trim();
+    ind.tauxAtteinte = computeMealTaux(val, ind.target);
+    ind.statut = inferMealStatusClient(ind.tauxAtteinte, payload.statut && payload.statut !== 'AUTO' ? payload.statut : null);
+    state.indicators[idx] = ind;
+    saveDbState(state);
+    logEvent('Suivi-Evaluation', `Relevé terrain MEAL (${date}) sur ${ind.code} : ${val} ${ind.unite} (${ind.tauxAtteinte}%)`);
+    return ind;
+}
+
+async function deleteMealIndicator(indicatorId) {
+    if (isAuthenticated() && window.CURRENT_PROJECT_ID) {
+        await flushPendingSave();
+        setSyncStatus('saving');
+        const res = await apiFetch(
+            '/api/projects/' + encodeURIComponent(window.CURRENT_PROJECT_ID) + '/indicators/' + encodeURIComponent(indicatorId),
+            { method: 'DELETE' }
+        );
+        const state = getDbState();
+        state.indicators = (res.indicators || []).map((ind, idx) => normalizeMealIndicator(ind, idx));
+        window.STATE_CACHE = state;
+        setSyncStatus('saved');
+        return true;
+    }
+    const state = getDbState();
+    state.indicators = state.indicators.filter(i => i.id !== indicatorId);
+    saveDbState(state);
+    logEvent('Suivi-Evaluation', `Indicateur MEAL supprimé (${indicatorId})`);
+    return true;
 }
 
 // ======================================================================
@@ -523,12 +701,25 @@ function updateIndicator(indicatorId, value, agentName = "Suivi-Evaluation") {
     const state = getDbState();
     const index = state.indicators.findIndex(i => i.id === indicatorId);
     if (index !== -1) {
-        const ind = state.indicators[index];
-        const oldVal = ind.current;
-        ind.current = Number(value);
-        ind.lastUpdated = new Date().toISOString().split('T')[0];
+        const ind = normalizeMealIndicator(state.indicators[index], index);
+        const oldVal = ind.currentValue;
+        const nextVal = Number(value);
+        const today = new Date().toISOString().split('T')[0];
+        ind.current = nextVal;
+        ind.currentValue = nextVal;
+        ind.lastUpdated = today;
+        ind.tauxAtteinte = computeMealTaux(nextVal, ind.target);
+        ind.statut = inferMealStatusClient(ind.tauxAtteinte, null);
+        ind.historique.unshift({
+            id: 'rel_' + Date.now(),
+            date: today,
+            valeur: nextVal,
+            commentaire: `Mise à jour rapide (${agentName})`,
+            auteur: agentName
+        });
+        state.indicators[index] = ind;
         saveDbState(state);
-        logEvent(agentName, `Indicateur ${ind.code} mis à jour : ${oldVal} ${ind.unit} -> ${value} ${ind.unit}`);
+        logEvent(agentName, `Indicateur ${ind.code} mis à jour : ${oldVal} ${ind.unite} -> ${nextVal} ${ind.unite} (${ind.tauxAtteinte}%)`);
         return ind;
     }
     return null;
@@ -671,5 +862,10 @@ window.GPROJETS_API = {
     flushPendingSave,
     computeFinancialSummary,
     getBillingStatus,
-    requestUpgrade
+    requestUpgrade,
+    normalizeMealIndicator,
+    createMealIndicator,
+    updateMealIndicator,
+    addMealReading,
+    deleteMealIndicator
 };

@@ -29,6 +29,12 @@ const {
   approveUpgradeRequests,
   buildBillingSummary
 } = require('./lib/monetization');
+const {
+  normalizeIndicator,
+  createIndicator,
+  updateIndicatorRecord,
+  summarizeMealIndicators
+} = require('./lib/meal');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -134,6 +140,158 @@ app.delete('/api/projects/:id', authMiddleware, (req, res) => {
   const ok = deleteProject(req.user.id, req.params.id);
   if (!ok) return res.status(404).json({ error: 'Projet introuvable' });
   res.json({ status: 'deleted' });
+});
+
+// ---------- INDICATEURS MEAL (multi-tenant par projet) ----------
+function loadOwnedProject(req, res) {
+  const meta = getProjectMeta(req.params.id);
+  if (!meta || meta.user_id !== req.user.id) {
+    res.status(404).json({ error: 'Projet introuvable ou accès refusé' });
+    return null;
+  }
+  const data = loadProjectData(req.params.id);
+  if (!data) {
+    res.status(404).json({ error: 'Données du projet introuvables' });
+    return null;
+  }
+  if (!Array.isArray(data.indicators)) data.indicators = [];
+  if (!Array.isArray(data.logs)) data.logs = [];
+  return { meta, data };
+}
+
+app.get('/api/projects/:id/indicators', authMiddleware, (req, res) => {
+  const ctx = loadOwnedProject(req, res);
+  if (!ctx) return;
+  const indicators = ctx.data.indicators.map((ind, i) => normalizeIndicator(ind, i));
+  res.json({
+    projectId: ctx.meta.id,
+    indicators,
+    stats: summarizeMealIndicators(indicators)
+  });
+});
+
+app.post('/api/projects/:id/indicators', authMiddleware, (req, res) => {
+  try {
+    const ctx = loadOwnedProject(req, res);
+    if (!ctx) return;
+    const author = req.user.name || req.user.email;
+    const indicator = createIndicator(req.body || {}, ctx.data.indicators.length, author);
+    ctx.data.indicators.push(indicator);
+    ctx.data.logs.unshift({
+      id: 'log_' + Date.now(),
+      timestamp: new Date().toISOString(),
+      category: 'Suivi-Evaluation',
+      text: `Indicateur MEAL créé : ${indicator.code} — ${indicator.titre} (cible : ${indicator.target} ${indicator.unite})`
+    });
+    updateProjectData(req.user.id, ctx.meta.id, ctx.data);
+    const indicators = ctx.data.indicators.map((ind, i) => normalizeIndicator(ind, i));
+    res.status(201).json({
+      indicator,
+      indicators,
+      stats: summarizeMealIndicators(indicators)
+    });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.put('/api/projects/:id/indicators/:indicatorId', authMiddleware, (req, res) => {
+  try {
+    const ctx = loadOwnedProject(req, res);
+    if (!ctx) return;
+    const idx = ctx.data.indicators.findIndex(i => i && i.id === req.params.indicatorId);
+    if (idx === -1) return res.status(404).json({ error: 'Indicateur introuvable dans ce projet' });
+
+    const author = req.user.name || req.user.email;
+    const { indicator, reading } = updateIndicatorRecord(ctx.data.indicators[idx], req.body || {}, author);
+    ctx.data.indicators[idx] = indicator;
+    ctx.data.logs.unshift({
+      id: 'log_' + Date.now(),
+      timestamp: new Date().toISOString(),
+      category: 'Suivi-Evaluation',
+      text: reading
+        ? `Relevé terrain MEAL (${reading.date}) sur ${indicator.code} : ${reading.valeur} ${indicator.unite} (${indicator.tauxAtteinte}% — ${indicator.statut})`
+        : `Indicateur MEAL mis à jour : ${indicator.code} — ${indicator.titre} (${indicator.tauxAtteinte}% — ${indicator.statut})`
+    });
+    updateProjectData(req.user.id, ctx.meta.id, ctx.data);
+    const indicators = ctx.data.indicators.map((ind, i) => normalizeIndicator(ind, i));
+    res.json({
+      indicator,
+      reading,
+      indicators,
+      stats: summarizeMealIndicators(indicators)
+    });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/projects/:id/indicators/:indicatorId/readings', authMiddleware, (req, res) => {
+  try {
+    const ctx = loadOwnedProject(req, res);
+    if (!ctx) return;
+    const idx = ctx.data.indicators.findIndex(i => i && i.id === req.params.indicatorId);
+    if (idx === -1) return res.status(404).json({ error: 'Indicateur introuvable dans ce projet' });
+
+    const body = req.body || {};
+    const author = req.user.name || req.user.email;
+    const payload = {
+      reading: {
+        date: body.date,
+        valeur: body.valeur !== undefined ? body.valeur : body.value,
+        commentaire: body.commentaire !== undefined ? body.commentaire : body.comment,
+        auteur: body.auteur || author
+      }
+    };
+    if (body.leconsApprises !== undefined) payload.leconsApprises = body.leconsApprises;
+    if (body.statut !== undefined) payload.statut = body.statut;
+
+    const { indicator, reading } = updateIndicatorRecord(ctx.data.indicators[idx], payload, author);
+    ctx.data.indicators[idx] = indicator;
+    ctx.data.logs.unshift({
+      id: 'log_' + Date.now(),
+      timestamp: new Date().toISOString(),
+      category: 'Suivi-Evaluation',
+      text: `Relevé terrain MEAL (${reading.date}) sur ${indicator.code} : ${reading.valeur} ${indicator.unite} (${indicator.tauxAtteinte}% — ${indicator.statut})`
+    });
+    updateProjectData(req.user.id, ctx.meta.id, ctx.data);
+    const indicators = ctx.data.indicators.map((ind, i) => normalizeIndicator(ind, i));
+    res.status(201).json({
+      indicator,
+      reading,
+      indicators,
+      stats: summarizeMealIndicators(indicators)
+    });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.delete('/api/projects/:id/indicators/:indicatorId', authMiddleware, (req, res) => {
+  try {
+    const ctx = loadOwnedProject(req, res);
+    if (!ctx) return;
+    const idx = ctx.data.indicators.findIndex(i => i && i.id === req.params.indicatorId);
+    if (idx === -1) return res.status(404).json({ error: 'Indicateur introuvable dans ce projet' });
+
+    const [removed] = ctx.data.indicators.splice(idx, 1);
+    ctx.data.logs.unshift({
+      id: 'log_' + Date.now(),
+      timestamp: new Date().toISOString(),
+      category: 'Suivi-Evaluation',
+      text: `Indicateur MEAL supprimé : ${removed.code || removed.id} — ${removed.titre || removed.name || ''}`
+    });
+    updateProjectData(req.user.id, ctx.meta.id, ctx.data);
+    const indicators = ctx.data.indicators.map((ind, i) => normalizeIndicator(ind, i));
+    res.json({
+      status: 'deleted',
+      indicatorId: req.params.indicatorId,
+      indicators,
+      stats: summarizeMealIndicators(indicators)
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
 // ---------- STATE (compatibilité + multi-tenant) ----------

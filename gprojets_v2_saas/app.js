@@ -989,21 +989,19 @@ const app = (function() {
         document.getElementById('kpi-spent').innerText = `${fin.totalSpent.toLocaleString()} ${fin.currency}`;
         document.getElementById('kpi-spent-rate').innerText = `${fin.deliveryRate}% du budget global consommé`;
 
-        // Calcul des indicateurs atteints
-        const indicators = state.indicators || [];
+        // Calcul des indicateurs MEAL atteints (cohérent avec tauxAtteinte)
+        const indicators = (state.indicators || []).map((ind, idx) => API.normalizeMealIndicator(ind, idx));
         let completedTargets = 0;
         let sumProgress = 0;
         indicators.forEach(i => {
-            const range = (Number(i.target) || 0) - (Number(i.baseline) || 0);
-            const progress = range !== 0 ? (((Number(i.current) || 0) - (Number(i.baseline) || 0)) / range) * 100 : 0;
-            const clamped = Math.max(0, Math.min(100, progress));
-            sumProgress += clamped;
-            if (progress >= 100) completedTargets++;
+            const pct = Number(i.tauxAtteinte) || 0;
+            sumProgress += Math.max(0, Math.min(100, pct));
+            if (pct >= 100 || i.statut === 'Atteint') completedTargets++;
         });
         const avgProgress = indicators.length > 0 ? (sumProgress / indicators.length).toFixed(1) : '0.0';
 
         document.getElementById('kpi-targets').innerText = `${completedTargets} / ${indicators.length}`;
-        document.getElementById('kpi-targets-avg').innerText = `${avgProgress}% de progression moyenne ODD`;
+        document.getElementById('kpi-targets-avg').innerText = `${avgProgress}% d'atteinte moyenne MEAL`;
 
         // Activités Kanban
         const totalActs = state.activities.length;
@@ -1189,53 +1187,206 @@ const app = (function() {
         return 'var(--color-primary-light)';
     }
 
-    // --- RENDU D'ONGLET : Cadre Logique ---
+    // --- RENDU D'ONGLET : Cadre Logique & Indicateurs MEAL ---
+    function mealStatusClass(statut) {
+        if (statut === 'Atteint') return 'meal-status-atteint';
+        if (statut === 'En bonne voie') return 'meal-status-bonnevoie';
+        if (statut === 'À risque') return 'meal-status-risque';
+        return 'meal-status-retard';
+    }
+
     function renderIndicators() {
         const grid = document.getElementById('indicators-grid');
+        const summaryStrip = document.getElementById('meal-summary-strip');
+        if (!grid) return;
         grid.innerHTML = '';
 
-        const indicators = DB.getIndicators();
-        indicators.forEach(ind => {
-            // Calculer le taux de réalisation
-            const range = ind.target - ind.baseline;
-            const currentOffset = ind.current - ind.baseline;
-            const percent = range !== 0 ? ((currentOffset / range) * 100).toFixed(1) : 0;
-            const cappedPercent = Math.min(100, Math.max(0, percent));
+        const all = (DB.getIndicators() || []).map((ind, idx) => API.normalizeMealIndicator(ind, idx));
+        const niveauFilter = (document.getElementById('meal-filter-niveau') || {}).value || 'all';
+        const statutFilter = (document.getElementById('meal-filter-statut') || {}).value || 'all';
+
+        // Bandeau de synthèse MEAL
+        if (summaryStrip) {
+            const counts = { 'Atteint': 0, 'En bonne voie': 0, 'À risque': 0, 'En retard': 0 };
+            let sumPct = 0;
+            all.forEach(i => {
+                if (counts[i.statut] !== undefined) counts[i.statut]++;
+                sumPct += Math.min(100, Math.max(0, Number(i.tauxAtteinte) || 0));
+            });
+            const avg = all.length > 0 ? (sumPct / all.length).toFixed(1) : '0.0';
+            summaryStrip.innerHTML = `
+                <div class="meal-stat-pill"><span>Total</span><strong>${all.length}</strong></div>
+                <div class="meal-stat-pill meal-pill-atteint"><span>✅ Atteint</span><strong>${counts['Atteint']}</strong></div>
+                <div class="meal-stat-pill meal-pill-bonnevoie"><span>🟢 En bonne voie</span><strong>${counts['En bonne voie']}</strong></div>
+                <div class="meal-stat-pill meal-pill-risque"><span>🟡 À risque</span><strong>${counts['À risque']}</strong></div>
+                <div class="meal-stat-pill meal-pill-retard"><span>🔴 En retard</span><strong>${counts['En retard']}</strong></div>
+                <div class="meal-stat-pill meal-pill-avg"><span>Taux moyen</span><strong>${avg}%</strong></div>
+            `;
+        }
+
+        const filtered = all.filter(ind => {
+            if (niveauFilter !== 'all' && ind.niveau !== niveauFilter) return false;
+            if (statutFilter !== 'all' && ind.statut !== statutFilter) return false;
+            return true;
+        });
+
+        if (filtered.length === 0) {
+            grid.innerHTML = `<div class="meal-empty-state">${all.length === 0
+                ? 'Aucun indicateur MEAL enregistré sur ce projet. Cliquez sur « + Nouvel Indicateur MEAL » pour commencer.'
+                : 'Aucun indicateur ne correspond aux filtres sélectionnés.'}</div>`;
+            return;
+        }
+
+        filtered.forEach(ind => {
+            const pct = Number(ind.tauxAtteinte) || 0;
+            const cappedPercent = Math.min(100, Math.max(0, pct));
+            const statusCls = mealStatusClass(ind.statut);
+            const readingsCount = Array.isArray(ind.historique) ? ind.historique.length : 0;
+            const latestReading = readingsCount > 0 ? ind.historique[0] : null;
+            const unitTxt = ind.unite ? ' ' + escapeHtml(ind.unite) : '';
 
             const card = document.createElement('div');
-            card.className = 'indicator-card';
+            card.className = 'indicator-card meal-card';
             card.innerHTML = `
                 <div class="ind-card-header">
-                    <span class="ind-code-badge">${ind.code}</span>
-                    <span class="ind-sdg-tag">${ind.sdg}</span>
+                    <div class="meal-badges-left">
+                        <span class="ind-code-badge">${escapeHtml(ind.code)}</span>
+                        <span class="meal-level-badge">${escapeHtml(ind.niveau)}</span>
+                    </div>
+                    <span class="meal-status-badge ${statusCls}">${escapeHtml(ind.statut)}</span>
                 </div>
-                <div class="ind-name">${ind.name}</div>
+
+                <div class="ind-name">${escapeHtml(ind.titre)}</div>
+                <div class="meal-sdg-line">${escapeHtml(ind.sdg)}</div>
+
                 <div class="ind-progress-section">
-                    <div class="ind-values-row">
-                        <span>Réf: ${ind.baseline} ${ind.unit}</span>
-                        <strong style="color: var(--text-main); font-size: 1rem;">Actuel: ${ind.current} ${ind.unit}</strong>
-                        <span>Cible: ${ind.target} ${ind.unit}</span>
+                    <div class="meal-progress-headline">
+                        <span class="meal-ratio"><strong>${Number(ind.currentValue).toLocaleString()}</strong> / ${Number(ind.target).toLocaleString()}${unitTxt}</span>
+                        <span class="meal-percent ${statusCls}">${pct.toFixed(1)}%</span>
                     </div>
                     <div class="ind-progress-bar-bg">
-                        <div class="ind-progress-bar-fill" style="width: ${cappedPercent}%;"></div>
+                        <div class="ind-progress-bar-fill ${statusCls}" style="width: ${cappedPercent}%;"></div>
                     </div>
-                    <div class="ind-footer-row">
-                        <span class="ind-updated">Mise à jour: ${ind.lastUpdated}</span>
-                        <button class="btn btn-outline-primary btn-sm" onclick="app.showUpdateIndicatorPrompt('${ind.id}', ${ind.current})">
-                            ✏️ Corriger la Mesure
-                        </button>
+                    <div class="ind-values-row">
+                        <span>Base : ${Number(ind.baseline).toLocaleString()}${unitTxt}</span>
+                        <span>Fréq. : ${escapeHtml(ind.frequence)}</span>
+                        <span>Màj : ${escapeHtml(ind.lastUpdated || '—')}</span>
                     </div>
+                </div>
+
+                <div class="meal-meta-grid">
+                    <div><span>Responsable :</span> <strong>${escapeHtml(ind.responsable || 'Non défini')}</strong></div>
+                    <div><span>Source :</span> <strong>${escapeHtml(ind.sourceVerification || 'Non renseignée')}</strong></div>
+                </div>
+
+                ${ind.leconsApprises ? `<div class="meal-learning-box"><strong>💡 Redevabilité / Apprentissage :</strong> ${escapeHtml(ind.leconsApprises)}</div>` : ''}
+                ${latestReading ? `<div class="meal-last-reading">🗂️ Dernier relevé (${escapeHtml(latestReading.date)}) : <strong>${Number(latestReading.valeur).toLocaleString()}${unitTxt}</strong>${latestReading.commentaire ? ' — ' + escapeHtml(latestReading.commentaire) : ''} <small>(${readingsCount} relevé${readingsCount > 1 ? 's' : ''})</small></div>` : ''}
+
+                <div class="ind-footer-row meal-card-actions">
+                    <button class="btn btn-primary btn-sm" onclick="app.showMealReadingModal('${escapeHtml(ind.id)}')">
+                        📊 Relevé (${readingsCount})
+                    </button>
+                    <button class="btn btn-outline-primary btn-sm" onclick="app.showEditIndicatorModal('${escapeHtml(ind.id)}')">
+                        ✏️ Modifier
+                    </button>
+                    <button class="btn btn-outline-danger btn-sm" onclick="app.deleteIndicator('${escapeHtml(ind.id)}')" title="Supprimer cet indicateur">
+                        🗑️
+                    </button>
                 </div>
             `;
             grid.appendChild(card);
         });
     }
 
-    function showUpdateIndicatorPrompt(indId, currentVal) {
-        const val = prompt(`Saisissez la nouvelle mesure de terrain constatée :`, currentVal);
-        if (val !== null && !isNaN(val)) {
-            DB.updateIndicator(indId, Number(val), "Suivi-Evaluation");
-            renderIndicators();
+    function showUpdateIndicatorPrompt(indId) {
+        showMealReadingModal(indId);
+    }
+
+    function showMealReadingModal(indId) {
+        const list = (DB.getIndicators() || []).map((ind, idx) => API.normalizeMealIndicator(ind, idx));
+        const ind = list.find(i => i.id === indId);
+        if (!ind) return;
+
+        document.getElementById('reading-error').innerText = '';
+        document.getElementById('reading-ind-id').value = ind.id;
+        document.getElementById('reading-date').value = new Date().toISOString().split('T')[0];
+        document.getElementById('reading-value').value = ind.currentValue;
+        document.getElementById('reading-status').value = 'AUTO';
+        document.getElementById('reading-comment').value = '';
+        document.getElementById('reading-lecons').value = ind.leconsApprises || '';
+
+        const unitTxt = ind.unite ? ' ' + escapeHtml(ind.unite) : '';
+        document.getElementById('meal-reading-header').innerHTML = `
+            <div class="meal-reading-title"><strong>${escapeHtml(ind.code)}</strong> — ${escapeHtml(ind.titre)}</div>
+            <div class="meal-reading-stats">
+                <span>Niveau : <strong>${escapeHtml(ind.niveau)}</strong></span>
+                <span>Progression : <strong>${Number(ind.currentValue).toLocaleString()} / ${Number(ind.target).toLocaleString()}${unitTxt} (${Number(ind.tauxAtteinte).toFixed(1)}%)</strong></span>
+                <span class="meal-status-badge ${mealStatusClass(ind.statut)}">${escapeHtml(ind.statut)}</span>
+            </div>
+        `;
+
+        const histBox = document.getElementById('meal-history-list');
+        const hist = Array.isArray(ind.historique) ? ind.historique : [];
+        if (hist.length === 0) {
+            histBox.innerHTML = '<div class="meal-history-empty">Aucun relevé terrain enregistré pour cet indicateur.</div>';
+        } else {
+            histBox.innerHTML = hist.map(r => `
+                <div class="meal-history-item">
+                    <div class="meal-history-top">
+                        <strong>📅 ${escapeHtml(r.date)}</strong>
+                        <span class="meal-history-val">${Number(r.valeur).toLocaleString()}${unitTxt}</span>
+                    </div>
+                    ${r.commentaire ? `<div class="meal-history-comment">${escapeHtml(r.commentaire)}</div>` : ''}
+                    <div class="meal-history-author">Saisi par : ${escapeHtml(r.auteur || 'Suivi-Evaluation')}</div>
+                </div>
+            `).join('');
+        }
+
+        document.getElementById('meal-reading-modal').classList.remove('hidden');
+    }
+
+    function closeMealReadingModal() {
+        document.getElementById('meal-reading-modal').classList.add('hidden');
+    }
+
+    async function submitMealReadingForm(e) {
+        e.preventDefault();
+        const indId = document.getElementById('reading-ind-id').value;
+        const date = document.getElementById('reading-date').value;
+        const valeur = Number(document.getElementById('reading-value').value);
+        const statut = document.getElementById('reading-status').value;
+        const commentaire = document.getElementById('reading-comment').value.trim();
+        const leconsApprises = document.getElementById('reading-lecons').value.trim();
+        const errBox = document.getElementById('reading-error');
+        const btn = document.getElementById('reading-submit-btn');
+
+        errBox.innerText = '';
+        if (!isFinite(valeur)) {
+            errBox.innerText = 'Veuillez saisir une valeur numérique valide.';
+            return;
+        }
+        btn.disabled = true;
+        try {
+            await API.addMealReading(indId, { date, valeur, commentaire, leconsApprises, statut });
+            renderAll();
+            showMealReadingModal(indId);
+        } catch (err) {
+            errBox.innerText = err.message || 'Impossible d\'enregistrer le relevé.';
+        } finally {
+            btn.disabled = false;
+        }
+    }
+
+    async function deleteIndicator(indId) {
+        const list = DB.getIndicators() || [];
+        const ind = list.find(i => i.id === indId);
+        if (!ind) return;
+        if (!confirm(`Supprimer définitivement l'indicateur « ${ind.code} — ${ind.titre || ind.name} » ?`)) return;
+        try {
+            await API.deleteMealIndicator(indId);
+            renderAll();
+        } catch (err) {
+            alert('Suppression impossible : ' + err.message);
         }
     }
 
@@ -1878,6 +2029,44 @@ const app = (function() {
     }
 
     function showNewIndicatorModal() {
+        document.getElementById('indicator-form').reset();
+        document.getElementById('ind-id').value = '';
+        document.getElementById('ind-baseline').value = '0';
+        document.getElementById('ind-current').value = '0';
+        document.getElementById('ind-niveau').value = 'Produit';
+        document.getElementById('ind-frequence').value = 'Trimestrielle';
+        document.getElementById('ind-statut').value = 'AUTO';
+        document.getElementById('ind-error').innerText = '';
+        document.getElementById('indicator-modal-title').innerText = 'Créer un Nouvel Indicateur MEAL';
+        document.getElementById('ind-submit-btn').innerText = 'Enregistrer l\'Indicateur MEAL';
+        document.getElementById('indicator-modal').classList.remove('hidden');
+    }
+
+    function showEditIndicatorModal(indId) {
+        const list = (DB.getIndicators() || []).map((ind, idx) => API.normalizeMealIndicator(ind, idx));
+        const ind = list.find(i => i.id === indId);
+        if (!ind) return;
+
+        document.getElementById('ind-id').value = ind.id;
+        document.getElementById('ind-code').value = ind.code || '';
+        document.getElementById('ind-name').value = ind.titre || '';
+        document.getElementById('ind-niveau').value = ind.niveau || 'Produit';
+        document.getElementById('ind-baseline').value = ind.baseline;
+        document.getElementById('ind-target').value = ind.target;
+        document.getElementById('ind-current').value = ind.currentValue;
+        document.getElementById('ind-unit').value = ind.unite || '';
+        document.getElementById('ind-frequence').value = ind.frequence || 'Trimestrielle';
+        document.getElementById('ind-statut').value = ind.statut || 'AUTO';
+        const sdgSel = document.getElementById('ind-sdg');
+        if (sdgSel && Array.from(sdgSel.options).some(o => o.value === ind.sdg)) {
+            sdgSel.value = ind.sdg;
+        }
+        document.getElementById('ind-responsable').value = ind.responsable || '';
+        document.getElementById('ind-source').value = ind.sourceVerification || '';
+        document.getElementById('ind-lecons').value = ind.leconsApprises || '';
+        document.getElementById('ind-error').innerText = '';
+        document.getElementById('indicator-modal-title').innerText = `Modifier l'Indicateur ${ind.code}`;
+        document.getElementById('ind-submit-btn').innerText = 'Mettre à jour l\'Indicateur MEAL';
         document.getElementById('indicator-modal').classList.remove('hidden');
     }
 
@@ -1885,38 +2074,49 @@ const app = (function() {
         document.getElementById('indicator-modal').classList.add('hidden');
     }
 
-    function submitIndicatorForm(e) {
+    async function submitIndicatorForm(e) {
         e.preventDefault();
-        const name = document.getElementById('ind-name').value;
-        const baseline = parseInt(document.getElementById('ind-baseline').value);
-        const target = parseInt(document.getElementById('ind-target').value);
-        const unit = document.getElementById('ind-unit').value;
-        const sdg = document.getElementById('ind-sdg').value;
+        const indId = document.getElementById('ind-id').value.trim();
+        const errBox = document.getElementById('ind-error');
+        const btn = document.getElementById('ind-submit-btn');
+        errBox.innerText = '';
 
-        const state = DB.getDbState();
-        const newInd = {
-            id: "ind_" + Date.now(),
-            code: `Ind ${state.indicators.length + 1}.1`,
-            name: name,
-            baseline: baseline,
-            target: target,
-            current: baseline, // Par défaut la valeur actuelle est la référence
-            unit: unit,
-            sdg: sdg,
-            outputId: "Produit 2",
-            category: "Général",
-            lastUpdated: new Date().toISOString().split('T')[0]
+        const baseline = Number(document.getElementById('ind-baseline').value) || 0;
+        const target = Number(document.getElementById('ind-target').value);
+        const curRaw = document.getElementById('ind-current').value;
+        const currentValue = curRaw === '' ? baseline : Number(curRaw);
+
+        const payload = {
+            code: document.getElementById('ind-code').value.trim(),
+            titre: document.getElementById('ind-name').value.trim(),
+            niveau: document.getElementById('ind-niveau').value,
+            baseline,
+            target: isFinite(target) ? target : 0,
+            currentValue: isFinite(currentValue) ? currentValue : baseline,
+            unite: document.getElementById('ind-unit').value.trim(),
+            frequence: document.getElementById('ind-frequence').value,
+            statut: document.getElementById('ind-statut').value,
+            sdg: document.getElementById('ind-sdg').value,
+            responsable: document.getElementById('ind-responsable').value.trim(),
+            sourceVerification: document.getElementById('ind-source').value.trim(),
+            leconsApprises: document.getElementById('ind-lecons').value.trim()
         };
 
-        state.indicators.push(newInd);
-        DB.saveDbState(state);
-        DB.logEvent("Suivi-Evaluation", `Nouvel indicateur créé : ${newInd.code} - ${newInd.name}`);
-
-        document.getElementById('indicator-modal').classList.add('hidden');
-        document.getElementById('indicator-form').reset();
-        renderAll();
-        
-        alert("Indicateur enregistré avec succès.");
+        btn.disabled = true;
+        try {
+            if (indId) {
+                await API.updateMealIndicator(indId, payload);
+            } else {
+                await API.createMealIndicator(payload);
+            }
+            document.getElementById('indicator-modal').classList.add('hidden');
+            document.getElementById('indicator-form').reset();
+            renderAll();
+        } catch (err) {
+            errBox.innerText = err.message || 'Impossible d\'enregistrer l\'indicateur.';
+        } finally {
+            btn.disabled = false;
+        }
     }
 
     // Rendre les fonctions d'interface accessibles à l'objet global window
@@ -1938,9 +2138,15 @@ const app = (function() {
         closeActivityModal,
         submitActivityForm,
         showNewIndicatorModal,
+        showEditIndicatorModal,
         closeIndicatorModal: function() { document.getElementById('indicator-modal').classList.add('hidden'); },
         submitIndicatorForm,
         showUpdateIndicatorPrompt,
+        renderIndicators,
+        showMealReadingModal,
+        closeMealReadingModal,
+        submitMealReadingForm,
+        deleteIndicator,
         previewAgentTDR,
         renderAll,
         showAuthModal,

@@ -217,17 +217,42 @@
                 </div>
             </section>
 
-            <!-- TAB: Cadre Logique (Logframe) -->
+            <!-- TAB: Cadre Logique (Logframe & Indicateurs MEAL) -->
             <section id="tab-logframe" class="tab-panel">
                 <div class="card">
-                    <div class="card-header d-flex justify-between align-center">
+                    <div class="card-header meal-tab-header">
                         <div>
-                            <h4 class="card-title">Cadre Logique & Indicateurs d'Impact</h4>
-                            <p class="card-subtitle">Mesure statistique des progrès par rapport à la situation de référence (GAR/ODD)</p>
+                            <h4 class="card-title">Cadre Logique & Indicateurs MEAL (GAR / ODD)</h4>
+                            <p class="card-subtitle">Suivi, évaluation, redevabilité et apprentissage — relevés terrain datés et taux d'atteinte</p>
                         </div>
-                        <button class="btn btn-primary" onclick="app.showNewIndicatorModal()">+ Nouvel Indicateur</button>
+                        <button class="btn btn-primary" onclick="app.showNewIndicatorModal()">+ Nouvel Indicateur MEAL</button>
                     </div>
                     <div class="card-body">
+                        <div class="meal-summary-strip" id="meal-summary-strip"></div>
+
+                        <div class="meal-filter-bar">
+                            <div class="meal-filter-group">
+                                <label class="form-label" for="meal-filter-niveau">Niveau MEAL</label>
+                                <select id="meal-filter-niveau" class="form-select" onchange="app.renderIndicators()">
+                                    <option value="all">Tous les niveaux</option>
+                                    <option value="ODD / Impact">ODD / Impact</option>
+                                    <option value="Effet">Effet</option>
+                                    <option value="Produit">Produit</option>
+                                    <option value="Activité">Activité</option>
+                                </select>
+                            </div>
+                            <div class="meal-filter-group">
+                                <label class="form-label" for="meal-filter-statut">Statut</label>
+                                <select id="meal-filter-statut" class="form-select" onchange="app.renderIndicators()">
+                                    <option value="all">Tous les statuts</option>
+                                    <option value="Atteint">✅ Atteint</option>
+                                    <option value="En bonne voie">🟢 En bonne voie</option>
+                                    <option value="À risque">🟡 À risque</option>
+                                    <option value="En retard">🔴 En retard</option>
+                                </select>
+                            </div>
+                        </div>
+
                         <div class="indicators-grid" id="indicators-grid">
                             <!-- Generated dynamically -->
                         </div>
@@ -715,47 +740,164 @@ ind_4, 42, Zone Est Coop, 2026-07-21"></textarea>
         </div>
     </div>
 
-    <!-- MODAL: Add Indicator -->
+    <!-- MODAL: Créer / Modifier un Indicateur MEAL -->
     <div id="indicator-modal" class="modal-overlay hidden">
-        <div class="modal-content form-modal">
+        <div class="modal-content form-modal meal-modal">
             <div class="modal-header">
-                <h4 class="modal-title">Créer un Nouvel Indicateur</h4>
+                <h4 class="modal-title" id="indicator-modal-title">Créer un Nouvel Indicateur MEAL</h4>
                 <button class="modal-close" onclick="app.closeIndicatorModal()">×</button>
             </div>
             <div class="modal-body">
                 <form id="indicator-form" onsubmit="app.submitIndicatorForm(event)">
+                    <input type="hidden" id="ind-id" value="">
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label class="form-label" for="ind-code">Code indicateur</label>
+                            <input type="text" id="ind-code" class="form-input" placeholder="Ex : Ind 1.1 (auto si vide)">
+                        </div>
+                        <div class="form-group">
+                            <label class="form-label" for="ind-niveau">Niveau MEAL</label>
+                            <select id="ind-niveau" class="form-select">
+                                <option value="ODD / Impact">ODD / Impact</option>
+                                <option value="Effet">Effet</option>
+                                <option value="Produit" selected>Produit</option>
+                                <option value="Activité">Activité</option>
+                            </select>
+                        </div>
+                    </div>
                     <div class="form-group">
-                        <label class="form-label" for="ind-name">Intitulé de l'Indicateur</label>
-                        <input type="text" id="ind-name" class="form-input" required placeholder="Ex: Taux de pénétration des technologies vertes...">
+                        <label class="form-label" for="ind-name">Titre / Intitulé de l'indicateur *</label>
+                        <input type="text" id="ind-name" class="form-input" required placeholder="Ex : Nombre de ménages ruraux bénéficiant d'un accès durable à l'eau potable">
+                    </div>
+                    <div class="form-row meal-row-3">
+                        <div class="form-group">
+                            <label class="form-label" for="ind-baseline">Valeur de base (Baseline)</label>
+                            <input type="number" step="any" id="ind-baseline" class="form-input" required value="0" placeholder="0">
+                        </div>
+                        <div class="form-group">
+                            <label class="form-label" for="ind-target">Cible (Target) *</label>
+                            <input type="number" step="any" min="0" id="ind-target" class="form-input" required placeholder="100">
+                        </div>
+                        <div class="form-group">
+                            <label class="form-label" for="ind-current">Valeur réalisée</label>
+                            <input type="number" step="any" id="ind-current" class="form-input" placeholder="0">
+                        </div>
                     </div>
                     <div class="form-row">
                         <div class="form-group">
-                            <label class="form-label" for="ind-baseline">Référence (Baseline)</label>
-                            <input type="number" id="ind-baseline" class="form-input" required placeholder="0">
+                            <label class="form-label" for="ind-unit">Unité *</label>
+                            <input type="text" id="ind-unit" class="form-input" required placeholder="Ex : %, ménages, ha, personnes, USD">
                         </div>
                         <div class="form-group">
-                            <label class="form-label" for="ind-target">Cible (Target)</label>
-                            <input type="number" id="ind-target" class="form-input" required placeholder="100">
+                            <label class="form-label" for="ind-frequence">Fréquence de collecte</label>
+                            <select id="ind-frequence" class="form-select">
+                                <option value="Mensuelle">Mensuelle</option>
+                                <option value="Trimestrielle" selected>Trimestrielle</option>
+                                <option value="Semestrielle">Semestrielle</option>
+                                <option value="Annuelle">Annuelle</option>
+                                <option value="Ponctuelle">Ponctuelle</option>
+                            </select>
                         </div>
                     </div>
                     <div class="form-row">
                         <div class="form-group">
-                            <label class="form-label" for="ind-unit">Unité</label>
-                            <input type="text" id="ind-unit" class="form-input" required placeholder="Ex: %, personnes, kW">
+                            <label class="form-label" for="ind-statut">Statut de progression</label>
+                            <select id="ind-statut" class="form-select">
+                                <option value="AUTO">Automatique (selon taux d'atteinte)</option>
+                                <option value="Atteint">Atteint</option>
+                                <option value="En bonne voie">En bonne voie</option>
+                                <option value="À risque">À risque</option>
+                                <option value="En retard">En retard</option>
+                            </select>
                         </div>
                         <div class="form-group">
                             <label class="form-label" for="ind-sdg">Objectif de Développement (ODD)</label>
                             <select id="ind-sdg" class="form-select">
-                                <option value="ODD 7 - Énergie Propre">ODD 7 - Énergie Propre</option>
-                                <option value="ODD 8 - Travail Décent">ODD 8 - Travail Décent</option>
                                 <option value="ODD 1 - Pas de Pauvreté">ODD 1 - Pas de Pauvreté</option>
+                                <option value="ODD 2 - Faim Zéro">ODD 2 - Faim Zéro</option>
+                                <option value="ODD 3 - Bonne Santé">ODD 3 - Bonne Santé</option>
+                                <option value="ODD 4 - Éducation de Qualité">ODD 4 - Éducation de Qualité</option>
                                 <option value="ODD 5 - Égalité des Sexes">ODD 5 - Égalité des Sexes</option>
+                                <option value="ODD 6 - Eau Propre">ODD 6 - Eau Propre</option>
+                                <option value="ODD 7 - Énergie Propre" selected>ODD 7 - Énergie Propre</option>
+                                <option value="ODD 8 - Travail Décent">ODD 8 - Travail Décent</option>
+                                <option value="ODD 11 - Communautés Durables">ODD 11 - Communautés Durables</option>
                                 <option value="ODD 13 - Climat">ODD 13 - Climat</option>
+                                <option value="ODD 15 - Vie Terrestre">ODD 15 - Vie Terrestre</option>
+                                <option value="ODD 16 - Paix & Institutions">ODD 16 - Paix & Institutions</option>
+                                <option value="ODD 17 - Partenariats">ODD 17 - Partenariats</option>
                             </select>
                         </div>
                     </div>
-                    <button type="submit" class="btn btn-primary w-100 mt-15">Enregistrer l'Indicateur</button>
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label class="form-label" for="ind-responsable">Responsable de suivi</label>
+                            <input type="text" id="ind-responsable" class="form-input" placeholder="Ex : Spécialiste M&E / Point focal terrain">
+                        </div>
+                        <div class="form-group">
+                            <label class="form-label" for="ind-source">Source de vérification</label>
+                            <input type="text" id="ind-source" class="form-input" placeholder="Ex : Fiches d'enquête, PV de réception, KoboToolbox">
+                        </div>
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label" for="ind-lecons">Leçons apprises / Redevabilité (Learning)</label>
+                        <textarea id="ind-lecons" class="form-textarea" rows="2" placeholder="Retours des bénéficiaires, ajustements terrain, recommandations MEAL…"></textarea>
+                    </div>
+                    <div class="auth-error" id="ind-error"></div>
+                    <button type="submit" class="btn btn-primary w-100 mt-15" id="ind-submit-btn">Enregistrer l'Indicateur MEAL</button>
                 </form>
+            </div>
+        </div>
+    </div>
+
+    <!-- MODAL: Relevé terrain daté & Historique MEAL -->
+    <div id="meal-reading-modal" class="modal-overlay hidden">
+        <div class="modal-content form-modal meal-modal">
+            <div class="modal-header">
+                <h4 class="modal-title">📊 Relevé Terrain & Historique MEAL</h4>
+                <button class="modal-close" onclick="app.closeMealReadingModal()">×</button>
+            </div>
+            <div class="modal-body">
+                <div class="meal-reading-header" id="meal-reading-header"></div>
+
+                <form id="meal-reading-form" onsubmit="app.submitMealReadingForm(event)">
+                    <input type="hidden" id="reading-ind-id" value="">
+                    <div class="form-row meal-row-3">
+                        <div class="form-group">
+                            <label class="form-label" for="reading-date">Date du relevé *</label>
+                            <input type="date" id="reading-date" class="form-input" required>
+                        </div>
+                        <div class="form-group">
+                            <label class="form-label" for="reading-value">Nouvelle valeur réalisée *</label>
+                            <input type="number" step="any" id="reading-value" class="form-input" required placeholder="Ex : 42">
+                        </div>
+                        <div class="form-group">
+                            <label class="form-label" for="reading-status">Statut</label>
+                            <select id="reading-status" class="form-select">
+                                <option value="AUTO" selected>Auto (selon % atteint)</option>
+                                <option value="Atteint">Atteint</option>
+                                <option value="En bonne voie">En bonne voie</option>
+                                <option value="À risque">À risque</option>
+                                <option value="En retard">En retard</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label" for="reading-comment">Observation terrain / Justification du relevé</label>
+                        <input type="text" id="reading-comment" class="form-input" placeholder="Ex : Mission de collecte T2 — 3 communes vérifiées sur fiches Kobo">
+                    </div>
+                    <div class="form-group">
+                        <label class="form-label" for="reading-lecons">Note de redevabilité & apprentissage (Leçons apprises)</label>
+                        <textarea id="reading-lecons" class="form-textarea" rows="2" placeholder="Retours des bénéficiaires, goulots d'étranglement identifiés, actions correctives…"></textarea>
+                    </div>
+                    <div class="auth-error" id="reading-error"></div>
+                    <button type="submit" class="btn btn-primary w-100 mt-15" id="reading-submit-btn">✅ Enregistrer le relevé terrain</button>
+                </form>
+
+                <div class="meal-history-section">
+                    <div class="billing-pending-title">Historique des relevés datés</div>
+                    <div id="meal-history-list" class="meal-history-list"></div>
+                </div>
             </div>
         </div>
     </div>
