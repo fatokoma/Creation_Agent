@@ -225,9 +225,14 @@
                             <h4 class="card-title">Cadre Logique & Indicateurs MEAL (GAR / ODD)</h4>
                             <p class="card-subtitle">Suivi, évaluation, redevabilité et apprentissage — relevés terrain datés et taux d'atteinte</p>
                         </div>
-                        <button class="btn btn-primary" onclick="app.showNewIndicatorModal()">+ Nouvel Indicateur MEAL</button>
+                        <div class="meal-header-actions">
+                            <button class="btn btn-outline-primary btn-sm" onclick="app.exportProjectReport('excel', this)">📊 Exporter Excel (.xlsx)</button>
+                            <button class="btn btn-outline-primary btn-sm" onclick="app.exportProjectReport('word', this)">📝 Exporter Word (.docx)</button>
+                            <button class="btn btn-primary" onclick="app.showNewIndicatorModal()">+ Nouvel Indicateur MEAL</button>
+                        </div>
                     </div>
                     <div class="card-body">
+                        <div id="meal-export-feedback" class="export-feedback hidden"></div>
                         <div class="meal-summary-strip" id="meal-summary-strip"></div>
 
                         <div class="meal-filter-bar">
@@ -472,8 +477,28 @@ ind_4, 42, Zone Est Coop, 2026-07-21"></textarea>
                 </div>
             </section>
 
-            <!-- TAB: Reports (PDF Download) -->
+            <!-- TAB: Reports (PDF, Excel & Word Downloads) -->
             <section id="tab-reports" class="tab-panel">
+                <div class="card mb-20 meal-export-card">
+                    <div class="card-header meal-tab-header">
+                        <div>
+                            <h4 class="card-title">Exports Complets MEAL & AWP (Excel / Word)</h4>
+                            <p class="card-subtitle">Téléchargez le classeur Excel multi-onglets (Synthèse, Indicateurs MEAL, Relevés, AWP) ou le rapport narratif Word (.docx) du projet actif</p>
+                        </div>
+                        <div class="meal-header-actions">
+                            <button class="btn btn-success" onclick="app.exportProjectReport('excel', this)">📊 Exporter Excel (.xlsx)</button>
+                            <button class="btn btn-primary" onclick="app.exportProjectReport('word', this)">📝 Exporter Word (.docx)</button>
+                        </div>
+                    </div>
+                    <div class="card-body">
+                        <div id="reports-free-export-note" class="export-free-notice hidden">
+                            <span>🔒 Plan <strong>FREE (Découverte)</strong> : vos exports Excel/Word incluent la mention d'évaluation. Passez au plan <strong>PRO</strong> ou <strong>ONG/Projet</strong> pour des livrables officiels sans filigrane.</span>
+                            <button type="button" class="btn-link-upgrade" onclick="app.showBillingModal()">⭐ Passer Pro / Facture</button>
+                        </div>
+                        <div id="reports-export-feedback" class="export-feedback hidden"></div>
+                    </div>
+                </div>
+
                 <div class="grid-layout cols-2 gap-25">
                     <!-- Agent Reports Panel -->
                     <div class="card">

@@ -199,6 +199,11 @@ const app = (function() {
                 pendingPill.innerText = `⏳ ${count} demande(s) en vérification`;
             }
         }
+
+        const freeExportNote = document.getElementById('reports-free-export-note');
+        if (freeExportNote) {
+            freeExportNote.classList.toggle('hidden', !billing.watermark);
+        }
     }
 
     function renderBillingModalSummary(billing, quotaMessage) {
@@ -1712,6 +1717,80 @@ const app = (function() {
         document.getElementById('report-modal').classList.add('hidden');
     }
 
+    function setExportFeedback(html, isError = false) {
+        ['meal-export-feedback', 'reports-export-feedback'].forEach(id => {
+            const el = document.getElementById(id);
+            if (!el) return;
+            el.classList.remove('hidden');
+            el.classList.toggle('export-feedback-error', !!isError);
+            el.innerHTML = html;
+        });
+    }
+
+    async function exportProjectReport(format, btnEl) {
+        if (!API.isAuthenticated() || !window.CURRENT_PROJECT_ID) {
+            setExportFeedback('🔒 Connectez-vous et sélectionnez un projet enregistré sur le serveur pour générer un export Excel/Word.', true);
+            if (!API.isAuthenticated()) showAuthModal('login');
+            return;
+        }
+
+        const isExcel = format === 'excel';
+        const label = isExcel ? 'Excel (.xlsx)' : 'Word (.docx)';
+        const prevText = btnEl ? btnEl.innerHTML : '';
+        if (btnEl) {
+            btnEl.disabled = true;
+            btnEl.innerHTML = isExcel ? '⏳ Génération Excel…' : '⏳ Génération Word…';
+        }
+        setExportFeedback(`⏳ Génération du rapport ${label} en cours…`);
+
+        try {
+            // S'assurer que les dernières modifications locales sont persistées avant l'export
+            await API.flushPendingSave();
+            const url = `/api/projects/${encodeURIComponent(window.CURRENT_PROJECT_ID)}/export/${isExcel ? 'excel' : 'word'}`;
+            const res = await fetch(url, {
+                method: 'GET',
+                headers: { 'Authorization': 'Bearer ' + API.getToken() }
+            });
+            if (!res.ok) {
+                const errBody = await res.json().catch(() => ({}));
+                throw new Error(errBody.error || `HTTP ${res.status}`);
+            }
+
+            const blob = await res.blob();
+            const dispo = res.headers.get('Content-Disposition') || '';
+            const match = dispo.match(/filename="([^"]+)"/i);
+            const filename = match ? match[1] : `Rapport_MEAL.${isExcel ? 'xlsx' : 'docx'}`;
+            const watermarked = res.headers.get('X-Export-Watermark') === 'FREE';
+
+            const dlUrl = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = dlUrl;
+            a.download = filename;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(dlUrl), 1500);
+
+            DB.logEvent('SYSTEM', `Rapport ${label} téléchargé (${filename}${watermarked ? ' — filigrane FREE' : ' — export officiel'}).`);
+
+            if (watermarked) {
+                setExportFeedback(
+                    `✅ Fichier <strong>${escapeHtml(filename)}</strong> téléchargé (avec mention d'évaluation FREE). ` +
+                    `<button type="button" class="btn-link-upgrade" onclick="app.showBillingModal()">⭐ Passer Pro / Facture pour retirer le filigrane</button>`
+                );
+            } else {
+                setExportFeedback(`✅ Livrable officiel <strong>${escapeHtml(filename)}</strong> téléchargé sans filigrane.`);
+            }
+        } catch (err) {
+            setExportFeedback(`❌ Échec de l'export ${label} : ${escapeHtml(err.message)}`, true);
+        } finally {
+            if (btnEl) {
+                btnEl.disabled = false;
+                btnEl.innerHTML = prevText;
+            }
+        }
+    }
+
     // --- RENDU D'ONGLET : Console de Coordination (Chat) ---
     function renderChatAgentsList() {
         if (AGENTS.updateAgentSPECFromDb) AGENTS.updateAgentSPECFromDb();
@@ -2129,6 +2208,7 @@ const app = (function() {
         previewAgentReport,
         previewFinalReport,
         closeReportModal,
+        exportProjectReport,
         sendUserMessage,
         sendSuggestedQuery,
         clearChat,

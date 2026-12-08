@@ -2194,3 +2194,47 @@ body {
 .meal-history-val { font-weight: 700; color: var(--color-primary-light); }
 .meal-history-comment { font-size: 0.78rem; color: var(--text-main); line-height: 1.4; }
 .meal-history-author { font-size: 0.7rem; color: var(--text-muted); }
+
+/* ---------- Exports Excel & Word MEAL ---------- */
+.meal-header-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+.meal-export-card .card-body {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+.export-free-notice {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+    background: rgba(245, 158, 11, 0.1);
+    border: 1px solid rgba(245, 158, 11, 0.35);
+    border-radius: var(--radius-sm);
+    padding: 10px 12px;
+    font-size: 0.8rem;
+    color: var(--text-main);
+}
+.export-feedback {
+    background: rgba(16, 185, 129, 0.1);
+    border: 1px solid rgba(16, 185, 129, 0.35);
+    border-radius: var(--radius-sm);
+    padding: 9px 12px;
+    margin-bottom: 12px;
+    font-size: 0.81rem;
+    color: var(--text-main);
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+.export-feedback.export-feedback-error {
+    background: rgba(244, 63, 94, 0.12);
+    border-color: rgba(244, 63, 94, 0.45);
+    color: #fecdd3;
+}

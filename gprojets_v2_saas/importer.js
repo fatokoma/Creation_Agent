@@ -262,6 +262,11 @@
         const cDate = col('date', 'échéance', 'echeance');
         const cOutput = col('produit', 'output', 'composante', 'résultat');
         const cCode = head.findIndex(h => h === 'code' || h.startsWith('code') || h === 'réf' || h === 'ref');
+        const cLevel = col('niveau', 'level');
+        const cFreq = col('fréquence', 'frequence', 'périodicité', 'periodicite');
+        const cSource = col('source', 'vérification', 'verification', 'mov');
+        const cResp = col('responsable', 'point focal', 'owner');
+        const cLearn = col('leçon', 'lecon', 'redevabilit', 'apprentissage');
         const isInd = cTarget >= 0 || head.some(h => h.includes('indicateur'));
         const isMilestone = head.some(h => h.includes('jalon') || h.includes('milestone'));
         const isFin = !isInd && cSpent < 0 && head.some(h => h.includes('montant') || h.includes('dépense') || h.includes('ligne'));
@@ -277,7 +282,16 @@
                 return;
             }
             if (/indic/.test(type) || (!type && isInd)) {
-                out.indicators.push({ code: get(cCode), name: title, baseline: parseAmount(get(cBase)), target: parseAmount(get(cTarget)), current: parseAmount(get(cCurrent) || get(cBase)), unit: get(cUnit), sdg: get(cSdg), outputId: get(cOutput) });
+                out.indicators.push({
+                    code: get(cCode), titre: title, name: title,
+                    niveau: get(cLevel),
+                    baseline: parseAmount(get(cBase)), target: parseAmount(get(cTarget)),
+                    currentValue: parseAmount(get(cCurrent) || get(cBase)),
+                    unite: get(cUnit), unit: get(cUnit),
+                    frequence: get(cFreq), sourceVerification: get(cSource),
+                    responsable: get(cResp), leconsApprises: get(cLearn),
+                    sdg: get(cSdg), outputId: get(cOutput)
+                });
             } else if (/jalon|milestone|événement|evenement|calend/.test(type) || (!type && isMilestone)) {
                 out.milestones.push({ date: toIsoDate(get(cDate)), title, description: '', type: 'milestone' });
             } else if (/d[ée]pense|transaction|ligne|financ/.test(type) || (!type && isFin)) {
@@ -355,13 +369,26 @@
                 const unitParen = (body.match(/\(([^)0-9]{1,20})\)/) || [])[1];
                 const unit = /%/.test(body) ? '%' : (valueAfter(body, ['unité']).split(/\s/)[0] || unitParen || '');
                 const sdg = (body.match(/ODD\s*\d+[^;|,)]*/i) || [''])[0].trim();
+                const titre = cleanTitle(body).replace(/\s*\([^)]*\)\s*$/, '').replace(/\s*%$/, '');
+                const niveau = valueAfter(body, ['niveau']) || (/impact|odd/i.test(body) ? 'ODD / Impact' : /effet|outcome/i.test(body) ? 'Effet' : /activit/i.test(body) ? 'Activité' : 'Produit');
+                const frequence = valueAfter(body, ['fréquence', 'frequence', 'périodicité']) || 'Trimestrielle';
+                const sourceVerification = valueAfter(body, ['source de vérification', 'moyen de vérification', 'source']);
+                const responsable = valueAfter(body, ['responsable', 'point focal']);
                 out.indicators.push({
                     code: 'Ind ' + indM[1],
-                    name: cleanTitle(body).replace(/\s*\([^)]*\)\s*$/, '').replace(/\s*%$/, ''),
-                    baseline: numAfter(body, ['situation de référence', 'référence', 'reference', 'baseline']),
+                    titre,
+                    name: titre,
+                    niveau,
+                    baseline: numAfter(body, ['situation de référence', 'valeur de base', 'référence', 'reference', 'baseline']),
                     target: numAfter(body, ['valeur cible', 'cible', 'target']),
-                    current: numAfter(body, ['valeur actuelle', 'actuel', 'réalisé']),
-                    unit, sdg, outputId: currentOutput.split(' :')[0]
+                    currentValue: numAfter(body, ['valeur actuelle', 'valeur réalisée', 'actuel', 'réalisé']),
+                    unite: unit,
+                    unit,
+                    frequence,
+                    sourceVerification,
+                    responsable,
+                    sdg,
+                    outputId: currentOutput.split(' :')[0]
                 });
                 return;
             }
@@ -433,12 +460,39 @@
             status: ['todo', 'in_progress', 'done'].includes(a.status) ? a.status : 'todo',
             assignedTo: str(a.assignedTo) || 'Programme'
         }));
-        base.indicators = arr(raw.indicators).filter(i => i && str(i.name)).map(i => ({
-            code: str(i.code), name: str(i.name),
-            baseline: num(i.baseline), target: num(i.target),
-            current: (i.current === undefined || i.current === null || i.current === '') ? num(i.baseline) : num(i.current),
-            unit: str(i.unit), sdg: str(i.sdg), category: str(i.category) || 'Général', outputId: str(i.outputId)
-        }));
+        base.indicators = arr(raw.indicators).filter(i => i && (str(i.titre) || str(i.name))).map((i, idx) => {
+            const titre = str(i.titre) || str(i.name);
+            const unite = str(i.unite) || str(i.unit);
+            const baseline = num(i.baseline);
+            const target = num(i.target);
+            const rawCur = i.currentValue !== undefined ? i.currentValue : i.current;
+            const currentValue = (rawCur === undefined || rawCur === null || rawCur === '') ? baseline : num(rawCur);
+            const rawObj = {
+                id: str(i.id),
+                code: str(i.code),
+                titre,
+                name: titre,
+                niveau: str(i.niveau),
+                baseline,
+                target,
+                currentValue,
+                current: currentValue,
+                unite,
+                unit: unite,
+                frequence: str(i.frequence),
+                sourceVerification: str(i.sourceVerification),
+                responsable: str(i.responsable),
+                leconsApprises: str(i.leconsApprises),
+                statut: str(i.statut),
+                historique: arr(i.historique),
+                sdg: str(i.sdg),
+                category: str(i.category) || 'Général',
+                outputId: str(i.outputId)
+            };
+            return (window.GPROJETS_API && window.GPROJETS_API.normalizeMealIndicator)
+                ? window.GPROJETS_API.normalizeMealIndicator(rawObj, idx)
+                : rawObj;
+        });
         base.financials = arr(raw.financials).filter(f => f && (str(f.description) || num(f.amount))).map(f => ({
             date: toIsoDate(f.date), description: str(f.description) || 'Ligne budgétaire importée',
             amount: num(f.amount), activityCode: str(f.activityCode), activityId: str(f.activityId),
@@ -588,14 +642,30 @@
             if (a.id) oldIdToNewId[a.id] = id;
         });
 
-        // Indicateurs
+        // Indicateurs MEAL normalisés dès l'import
         ext.indicators.forEach((ind, i) => {
-            s.indicators.push({
-                id: `ind_${stamp}_${i}`, code: ind.code || `Ind ${s.indicators.length + 1}.1`, name: ind.name,
-                baseline: Number(ind.baseline) || 0, target: Number(ind.target) || 0, current: Number(ind.current) || 0,
-                unit: ind.unit, outputId: ind.outputId || 'Produit 1', sdg: ind.sdg || 'Non spécifié',
-                category: ind.category, lastUpdated: today
-            });
+            const candidate = {
+                ...ind,
+                id: `ind_${stamp}_${i}`,
+                code: ind.code || `Ind ${s.indicators.length + 1}.1`,
+                titre: ind.titre || ind.name,
+                name: ind.titre || ind.name,
+                unite: ind.unite !== undefined ? ind.unite : ind.unit,
+                unit: ind.unite !== undefined ? ind.unite : ind.unit,
+                baseline: Number(ind.baseline) || 0,
+                target: Number(ind.target) || 0,
+                currentValue: Number(ind.currentValue !== undefined ? ind.currentValue : ind.current) || 0,
+                current: Number(ind.currentValue !== undefined ? ind.currentValue : ind.current) || 0,
+                outputId: ind.outputId || 'Produit 1',
+                sdg: ind.sdg || 'Non spécifié',
+                category: ind.category || 'Général',
+                lastUpdated: today
+            };
+            s.indicators.push(
+                (window.GPROJETS_API && window.GPROJETS_API.normalizeMealIndicator)
+                    ? window.GPROJETS_API.normalizeMealIndicator(candidate, s.indicators.length)
+                    : candidate
+            );
         });
 
         // Lignes budgétaires / dépenses (pas de double comptage du "spent" déjà renseigné sur l'activité)

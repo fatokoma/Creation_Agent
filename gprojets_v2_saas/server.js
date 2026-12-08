@@ -35,6 +35,7 @@ const {
   updateIndicatorRecord,
   summarizeMealIndicators
 } = require('./lib/meal');
+const { buildExcelReport, buildWordReport } = require('./lib/exporter');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -294,6 +295,37 @@ app.delete('/api/projects/:id/indicators/:indicatorId', authMiddleware, (req, re
   }
 });
 
+// ---------- EXPORTS OFFICIELS EXCEL (.xlsx) & WORD (.docx) ----------
+app.get('/api/projects/:id/export/excel', authMiddleware, async (req, res) => {
+  try {
+    const ctx = loadOwnedProject(req, res);
+    if (!ctx) return;
+    const { buffer, filename, isFree } = await buildExcelReport(ctx.data, req.user);
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.setHeader('X-Export-Watermark', isFree ? 'FREE' : 'OFFICIAL');
+    res.send(buffer);
+  } catch (err) {
+    console.error('Erreur export Excel:', err);
+    res.status(500).json({ error: 'Échec de la génération du rapport Excel : ' + err.message });
+  }
+});
+
+app.get('/api/projects/:id/export/word', authMiddleware, async (req, res) => {
+  try {
+    const ctx = loadOwnedProject(req, res);
+    if (!ctx) return;
+    const { buffer, filename, isFree } = await buildWordReport(ctx.data, req.user);
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.setHeader('X-Export-Watermark', isFree ? 'FREE' : 'OFFICIAL');
+    res.send(buffer);
+  } catch (err) {
+    console.error('Erreur export Word:', err);
+    res.status(500).json({ error: 'Échec de la génération du rapport Word : ' + err.message });
+  }
+});
+
 // ---------- STATE (compatibilité + multi-tenant) ----------
 // GET /api/state → retourne le projet par défaut de l'utilisateur connecté
 // ou un projet démo si non connecté (pour ne pas casser l'UI existante)
@@ -361,14 +393,20 @@ app.post('/api/analyze-tdr', optionalAuth, async (req, res) => {
       const genAI = new GoogleGenerativeAI(apiKey);
       const model = genAI.getGenerativeModel({ model: GEMINI_MODEL });
       const instructions = `
-Tu es un expert en gestion de projets de développement au Mali (gestion axée sur les résultats, AWP, ODD, IPSAS).
-Analyse le document projet fourni (TDR, ProDoc, plan de travail, budget...) et extrais les données structurées.
+Tu es un expert en gestion de projets de développement au Mali (gestion axée sur les résultats, MEAL, AWP, ODD, IPSAS).
+Analyse le document projet fourni (TDR, ProDoc, plan de travail, cadre logique, budget...) et extrais les données structurées.
 Règles strictes :
 - N'invente rien : si une rubrique est absente, renvoie une chaîne vide, 0 ou un tableau vide.
 - Montants : nombres entiers sans séparateur, dans la devise du document (USD, EUR, XOF...). Dates au format AAAA-MM-JJ.
 - project.budget : budget global total du projet. La somme des activities[].budget doit correspondre aux produits/composantes réels du document et ne pas dépasser project.budget (évite les doubles comptages entre totaux et sous-lignes).
 - activities[].output : nom réel du produit ou de la composante du projet (ex. "Produit 1 : Irrigation résiliente").
 - activities[].spent : UNIQUEMENT le montant déjà réellement dépensé/liquidé (0 si le document est prévisionnel / pas encore exécuté).
+- indicators[] : extrais les indicateurs MEAL complets lorsque présents dans le document :
+  * niveau ∈ "ODD / Impact", "Effet", "Produit", "Activité"
+  * baseline (valeur de base), target (cible), currentValue (valeur réalisée si connue, sinon égale à baseline)
+  * unite (ex. "%", "ménages", "ha", "personnes", "USD")
+  * frequence ∈ "Mensuelle", "Trimestrielle", "Semestrielle", "Annuelle", "Ponctuelle" (si non précisé : "Trimestrielle")
+  * sourceVerification (source de vérification / moyen de vérification), responsable (responsable de suivi), leconsApprises (si mentionné)
 - financials[].status : "approved" UNIQUEMENT pour les dépenses réellement liquidées/décaissées/payées ; "pending" pour les lignes budgétaires prévisionnelles ou engagements non encore liquidés.
 - quarter ∈ "Q1","Q2","Q3","Q4". status d'activité ∈ "todo","in_progress","done".
 
@@ -376,7 +414,7 @@ Réponds EXCLUSIVEMENT par un objet JSON valide (sans markdown) de la forme :
 {
   "project": { "name": "", "code": "", "agency": "", "budget": 0, "currency": "USD", "startDate": "", "endDate": "", "sector": "" },
   "activities": [ { "code": "Act. 1.1", "title": "", "output": "Produit 1 : ...", "quarter": "Q1", "budget": 0, "spent": 0, "status": "todo", "assignedTo": "Programme" } ],
-  "indicators": [ { "code": "Ind 1.1", "name": "", "baseline": 0, "target": 0, "current": 0, "unit": "", "sdg": "ODD x - ...", "category": "", "outputId": "Produit 1" } ],
+  "indicators": [ { "code": "Ind 1.1", "titre": "", "name": "", "niveau": "Produit", "baseline": 0, "target": 0, "currentValue": 0, "unite": "", "frequence": "Trimestrielle", "sourceVerification": "", "responsable": "", "leconsApprises": "", "sdg": "ODD x - ...", "category": "", "outputId": "Produit 1" } ],
   "financials": [ { "date": "", "description": "", "amount": 0, "activityCode": "", "type": "expense", "status": "pending" } ],
   "milestones": [ { "date": "", "title": "", "description": "", "type": "meeting|mission|audit|milestone" } ]
 }
@@ -391,6 +429,9 @@ Réponds EXCLUSIVEMENT par un objet JSON valide (sans markdown) de la forme :
       const start = text.indexOf('{');
       const end = text.lastIndexOf('}');
       const parsed = JSON.parse(text.slice(start, end + 1));
+      if (Array.isArray(parsed.indicators)) {
+        parsed.indicators = parsed.indicators.map((ind, i) => normalizeIndicator(ind, i));
+      }
       if (req.user) consumeQuota(req.user.id, 'ai_imports');
       return res.json(parsed);
     } catch (err) {
